@@ -43,6 +43,7 @@ typedef uint64_t u64;
 #define PTR_ERR(p) ((int)(intptr_t)(p))
 #define container_of(p, t, f) ((t *)((char *)(p) - offsetof(t, f)))
 #define kzalloc(n, flags) calloc(1, n)
+#define kcalloc(n, size, flags) calloc(n, size)
 #define kfree(p) free(p)
 #define time_after(a, b) ((long)((b) - (a)) < 0)
 #define time_before(a, b) time_after(b, a)
@@ -301,6 +302,8 @@ static struct ppe_flow_entry *ppe_flow_create(struct qca_ppe_priv *p,
 }
 
 #define NATFLOW_HAVE_QCA_PPE 1
+#define NATFLOW_HAVE_ZTE_NPPT 0
+#define NATFLOW_HAVE_ASYNC_HW_OFFLOAD NATFLOW_HAVE_QCA_PPE
 #define NATFLOW_FASTNAT_TABLE_SIZE 16
 #define NATFLOW_FASTNAT_TABLE_WAYS 2
 #define NATFLOW_PATH_MAGIC_MASK 0xffff
@@ -363,7 +366,7 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes,
 	unsigned long packets, unsigned int *sbytes, unsigned int *spkts,
 	int hw, unsigned long now, int netdev, struct nf_conn *expected_ct)
 {
-	struct natflow_qca_ticket *t = natflow_qca_slots[hash].owner;
+	struct natflow_async_ticket *t = natflow_async_slots[hash].owner;
 	assert(t && !netdev && hw == 2 && bh_depth);
 	assert(expected_ct == t->ct);
 	int d = t->hash[1] == hash;
@@ -371,6 +374,27 @@ static int natflow_offload_keepalive_ex(unsigned int hash, unsigned long bytes,
 	nodes[t->hash[0]].jiffies = nodes[t->hash[1]].jiffies = now;
 	return 0;
 }
+
+/* The feeds release can still carry the pre-split client. */
+#ifndef _NATFLOW_ASYNC_H_
+static int natflow_async_init(void)
+{
+	natflow_async_slots = calloc(NATFLOW_FASTNAT_TABLE_SIZE, sizeof(*natflow_async_slots));
+	return natflow_async_slots ? 0 : -ENOMEM;
+}
+
+static void natflow_async_free(void)
+{
+	free(natflow_async_slots);
+	natflow_async_slots = NULL;
+}
+
+static int natflow_async_drain(bool disconnect)
+{
+	natflow_async_stop();
+	return 0;
+}
+#endif
 
 static struct qca_ppe_priv priv;
 static const struct ppe_data chip = { .num_flow_entries = 8 };
@@ -389,7 +413,7 @@ static void setup(void)
 	create_calls = fail_create = 0; jiffies = HZ; disabled = 0; hwnat = 1;
 	path_calls = fail_path = fail_session = 0; memset(sessions, 0, sizeof(sessions));
 	natflow_path_magic = 7; memset(nodes, 0, sizeof(nodes));
-	natflow_qca_slots = calloc(16, sizeof(*natflow_qca_slots));
+	assert(!natflow_async_init());
 	assert(!ppe_natflow_init(&priv));
 }
 
@@ -435,11 +459,13 @@ static void encapsulate(struct nf_conn *ct, int d, u16 vid, u16 sid)
 
 static void finish(struct nf_conn *ct)
 {
-	disabled = 1; natflow_qca_stop();
+	disabled = 1;
+	assert(!natflow_async_drain(false));
 	assert(ct->ct_general == 1 && !hardware_entries && !priv.natflow->count);
 	assert(lan.refs == 1 && wan.refs == 1 && list_empty(&priv.flow_list));
 	for (int i = 0; i < 16; i++) assert(!priv.uplink[i].ref && !sessions[i].ref);
-	ppe_natflow_exit(&priv); free(natflow_qca_slots); natflow_qca_slots = NULL;
+	ppe_natflow_exit(&priv);
+	natflow_async_free();
 	rcu_barrier();
 }
 
@@ -460,7 +486,7 @@ int main(void)
 {
 	struct nf_conn ct;
 	struct ppe_natflow_pair *pair;
-	struct natflow_qca_ticket *ticket;
+	struct natflow_async_ticket *ticket;
 
 	/* A CPU-path reader can retain the entry and conntrack until grace ends. */
 	setup(); ct = connection();
@@ -480,12 +506,12 @@ int main(void)
 	finish(&ct);
 
 	setup(); ct = connection();
-	natflow_qca_try(&ct, &ct.nf);
+	natflow_async_try(&ct, &ct.nf);
 	assert(priv.natflow->count == 1 && !hardware_entries && ct.ct_general == 2);
 	assert(ppe_natflow_ft_get(&priv) == -EBUSY);
-	natflow_qca_try(&ct, &ct.nf); assert(priv.natflow->count == 1);
+	natflow_async_try(&ct, &ct.nf); assert(priv.natflow->count == 1);
 	run_ready(priv.natflow->wq); assert(hardware_entries == 2);
-	ticket = natflow_qca_slots[2].owner; assert(ticket && ticket->ready);
+	ticket = natflow_async_slots[2].owner; assert(ticket && ticket->ready);
 	assert(encoded[0].v4_src == htonl(2) && encoded[0].v4_src_new == htonl(6));
 	assert(encoded[0].sport == htons(1000) && encoded[0].sport_new == htons(4000));
 	assert(encoded[1].v4_dst == htonl(6) && encoded[1].v4_dst_new == htonl(2));
@@ -522,37 +548,37 @@ int main(void)
 	assert(!hardware_entries); run_ready(priv.natflow->wq); finish(&ct);
 
 	setup(); ct = connection(); fail_create = 2;
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(!hardware_entries && !priv.natflow->count && ct.ct_general == 1);
-	assert(!natflow_qca_slots[2].owner && natflow_qca_slots[2].retry > jiffies);
-	natflow_qca_try(&ct, &ct.nf); assert(!priv.natflow->count); finish(&ct);
+	assert(!natflow_async_slots[2].owner && natflow_async_slots[2].retry > jiffies);
+	natflow_async_try(&ct, &ct.nf); assert(!priv.natflow->count); finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	/* ABA: same tuple and global magic, but a new publication generation. */
-	natflow_qca_write_begin(2); natflow_qca_write_end();
+	natflow_async_write_begin(2); natflow_async_write_end();
 	run_ready(priv.natflow->wq);
 	assert(!hardware_entries && !priv.natflow->count && ct.ct_general == 1); finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	ct.status |= BIT(IPS_DYING_BIT); run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	wan.carrier = false; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	run_ready(priv.natflow->wq); ct.nf.status |= NF_FF_TOKEN_CTRL;
 	jiffies += HZ; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	run_ready(priv.natflow->wq); natflow_path_magic++;
 	jiffies += HZ; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); assert(!ppe_natflow_ft_get(&priv));
-	natflow_qca_try(&ct, &ct.nf);
+	natflow_async_try(&ct, &ct.nf);
 	assert(!priv.natflow->count && ct.ct_general == 1);
 	ppe_natflow_ft_put(&priv); finish(&ct);
 
@@ -569,14 +595,14 @@ int main(void)
 	assert(other.released == 1 && other.error == -EEXIST && !hardware_entries);
 	finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	run_ready(priv.natflow->wq);
 	pair = list_first_entry_or_null(&priv.natflow->pairs, struct ppe_natflow_pair, list);
 	pair->entry[0]->age = pair->entry[1]->age = 2;
 	jiffies += 21 * HZ; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
-	setup(); ct = connection(); natflow_qca_try(&ct, &ct.nf);
+	setup(); ct = connection(); natflow_async_try(&ct, &ct.nf);
 	/* Device teardown also drains requests which have not reached hardware. */
 	ppe_natflow_exit(&priv);
 	rcu_barrier();
@@ -584,17 +610,17 @@ int main(void)
 	assert(lan.refs == 1 && wan.refs == 1);
 	assert(ppe_natflow_ft_get(&priv) == -ESHUTDOWN);
 	ppe_natflow_ft_put(&priv);
-	free(natflow_qca_slots); natflow_qca_slots = NULL;
+	natflow_async_free();
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 20, 0); encapsulate(&ct, 1, 30, 0);
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(hardware_entries == 2 && !priv.flow_stale);
 	assert(encoded[0].vlan_valid && encoded[0].vlan_id == 20 && encoded[0].ivid == 30);
 	assert(encoded[1].vlan_valid && encoded[1].vlan_id == 30 && encoded[1].ivid == 20);
 	assert(ppe_flow_egress_mtu(&encoded[0], 1500) == 1518); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 0, 13);
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(hardware_entries == 2 && encoded[0].pppoe_valid && encoded[0].pppoe_sid == 13);
 	assert(!encoded[1].pppoe_valid && ppe_flow_egress_mtu(&encoded[0], 1500) == 1514);
 	assert(encoded[0].eth.h_proto == htons(ETH_P_IP)); finish(&ct);
@@ -607,14 +633,14 @@ int main(void)
 	ct.tuplehash[0].tuple = ct.tuplehash[1].tuple; ct.tuplehash[1].tuple = tuple;
 	ct.nf.rroute[0].outdev = &lan; ct.nf.rroute[1].outdev = &wan;
 	encapsulate(&ct, 1, 0, 13);
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	pair = list_first_entry_or_null(&priv.natflow->pairs, struct ppe_natflow_pair, list);
 	assert(pair && !pair->invalid && pair->entry[0] && pair->entry[1]);
 	assert(pair->entry[0]->src_if >= 16 && !priv.flow_stale);
 	assert(encoded[0].v4_dst_new == htonl(2)); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13); ct.nf.rroute[0].mtu = 1452;
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(hardware_entries == 2 && encoded[0].pppoe_valid && encoded[0].vlan_id == 7);
 	assert(encoded[1].ivid == 7 && ppe_flow_egress_mtu(&encoded[0], 1500) == 1478);
 	assert(ppe_flow_egress_mtu(&encoded[0], 1400) == 1418);
@@ -623,12 +649,12 @@ int main(void)
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13);
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	ct.nf.rroute[0].mtu = 1400; jiffies += HZ; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13);
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	mutex_lock(&priv.flow_lock); mutex_lock(&priv.vlan_lock);
 	ppe_natflow_purge(&priv);
 	mutex_unlock(&priv.vlan_lock); mutex_unlock(&priv.flow_lock);
@@ -636,26 +662,26 @@ int main(void)
 	run_ready(priv.natflow->wq); assert(ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13); fail_create = 2;
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13); encapsulate(&ct, 1, 20, 14); fail_path = 2;
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(!hardware_entries && !create_calls && ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13); fail_session = 1;
-	natflow_qca_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
+	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(!hardware_entries && !create_calls && ct.ct_general == 1); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13);
 	ct.nf.rroute[0].vlan_proto = FF_ETH_P_8021AD;
-	natflow_qca_try(&ct, &ct.nf); assert(!priv.natflow->count);
+	natflow_async_try(&ct, &ct.nf); assert(!priv.natflow->count);
 	ct.nf.rroute[0].vlan_proto = FF_ETH_P_8021Q;
 	struct pppoe_hdr ph; memcpy(&ph, ct.nf.rroute[0].l2_head + ETH_HLEN, sizeof(ph));
 	ph.sid = 0; memcpy(ct.nf.rroute[0].l2_head + ETH_HLEN, &ph, sizeof(ph));
-	natflow_qca_try(&ct, &ct.nf); assert(!priv.natflow->count);
+	natflow_async_try(&ct, &ct.nf); assert(!priv.natflow->count);
 	ct.nf.rroute[0].l2_head_len = ETH_HLEN + VLAN_HLEN;
-	natflow_qca_try(&ct, &ct.nf); assert(!priv.natflow->count); finish(&ct);
+	natflow_async_try(&ct, &ct.nf); assert(!priv.natflow->count); finish(&ct);
 
 	/* The seventeenth session must release its temporary uplink reference. */
 	setup(); ct = connection();

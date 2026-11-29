@@ -4,14 +4,38 @@ Date: Mon, 27 Apr 2026 04:45:22 +0800
 Subject: [PATCH] net: dsa mt7530/an8855 reset
 
 ---
+ arch/arm/boot/dts/mediatek/mt7623n-bananapi-bpi-r2.dts  | 2 +-
+ arch/arm/boot/dts/mediatek/mt7623n-rfb-emmc.dts         | 2 +-
  arch/arm64/boot/dts/mediatek/mt7622-bananapi-bpi-r64.dts | 2 +-
  arch/arm64/boot/dts/mediatek/mt7622-rfb1.dts             | 2 +-
  arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3.dts | 2 +-
  arch/arm64/boot/dts/mediatek/mt7986a-rfb.dts             | 2 +-
  arch/arm64/boot/dts/mediatek/mt7986b-rfb.dts             | 2 +-
  drivers/net/dsa/mt7530.c                                 | 9 ++++-----
- 6 files changed, 9 insertions(+), 10 deletions(-)
+ 8 files changed, 11 insertions(+), 12 deletions(-)
 
+--- a/arch/arm/boot/dts/mediatek/mt7623n-bananapi-bpi-r2.dts
++++ b/arch/arm/boot/dts/mediatek/mt7623n-bananapi-bpi-r2.dts
+@@ -213,7 +213,7 @@
+ 		switch@1f {
+ 			compatible = "mediatek,mt7530";
+ 			reg = <0x1f>;
+-			reset-gpios = <&pio 33 0>;
++			reset-gpios = <&pio 33 1>;
+ 			core-supply = <&mt6323_vpa_reg>;
+ 			io-supply = <&mt6323_vemc3v3_reg>;
+ 
+--- a/arch/arm/boot/dts/mediatek/mt7623n-rfb-emmc.dts
++++ b/arch/arm/boot/dts/mediatek/mt7623n-rfb-emmc.dts
+@@ -188,7 +188,7 @@
+ 		switch@1f {
+ 			compatible = "mediatek,mt7530";
+ 			reg = <0x1f>;
+-			reset-gpios = <&pio 33 0>;
++			reset-gpios = <&pio 33 1>;
+ 			core-supply = <&mt6323_vpa_reg>;
+ 			io-supply = <&mt6323_vemc3v3_reg>;
+ 
 --- a/arch/arm64/boot/dts/mediatek/mt7622-bananapi-bpi-r64.dts
 +++ b/arch/arm64/boot/dts/mediatek/mt7622-bananapi-bpi-r64.dts
 @@ -161,7 +161,7 @@

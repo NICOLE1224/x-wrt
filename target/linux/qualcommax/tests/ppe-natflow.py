@@ -48,7 +48,8 @@ common = "\n".join(function(core, signature) for signature in (
     "void ppe_flow_path_put(struct qca_ppe_priv *priv,",
     "static u32 ppe_flow_egress_mtu(const struct ppe_flow_data *data,",
 ))
-client = (args.natflow / "natflow_qca.h").read_text()
+client_header = "natflow_async.h" if (args.natflow / "natflow_async.h").is_file() else "natflow_qca.h"
+client = '#include "' + client_header + '"'
 mock = (base / "ppe-natflow-mock.c").read_text()
 pre, middle, tests = mock.split("/* PRODUCTION */")
 middle = middle.replace("/* COMMON PATH */", common)
@@ -59,5 +60,5 @@ with tempfile.TemporaryDirectory(prefix="ppe-natflow-test-") as tmp:
     subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
         "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
         "-g", "-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-        str(cfile), "-o", str(exe)], check=True)
+        "-I", str(args.natflow), str(cfile), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
