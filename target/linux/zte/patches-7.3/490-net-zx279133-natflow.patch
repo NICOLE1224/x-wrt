@@ -30,7 +30,7 @@ Publish paired rules only to natflow through its asynchronous API.
 +fnoffload-y := zx279133-offload.o
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-offload.c
-@@ -0,0 +1,950 @@
+@@ -0,0 +1,943 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* ZTE ZX279133 NPPT paired IPv4 NAT rule engine. */
 +
@@ -252,34 +252,22 @@ Publish paired rules only to natflow through its asynchronous API.
 +				    struct zx279133_flow_entry *entry,
 +				    u8 selector)
 +{
++	bool prefer_ddr = entry->full &&
++			  offload->fast_full_zcam_used >= ZX279133_FAST_FULL_ZCAM_LIMIT;
 +	int ret;
 +
-+	if (!entry->full ||
-+	    offload->fast_full_zcam_used < ZX279133_FAST_FULL_ZCAM_LIMIT) {
-+		ret = zte_nppt_zcam_alloc(offload->np, entry->key, selector,
-+					  &entry->zblock, &entry->zcell,
-+					  &entry->zaddr);
-+		if (!ret) {
-+			if (entry->full)
-+				offload->fast_full_zcam_used++;
-+			return 0;
-+		}
-+		if (!entry->full)
++	if (prefer_ddr) {
++		ret = zx279133_ddr_alloc(offload, entry, selector);
++		if (ret != -ENOSPC)
 +			return ret;
 +	}
 +
-+	ret = zx279133_ddr_alloc(offload, entry, selector);
-+	if (ret != -ENOSPC)
-+		return ret;
-+
-+	/* The external table has one 512-bit slot per CRC32 result.  Resolve a
-+	 * collision through the ZCAM's 4 blocks x 5 CRC16 candidates.
-+	 */
 +	ret = zte_nppt_zcam_alloc(offload->np, entry->key, selector,
 +				  &entry->zblock, &entry->zcell, &entry->zaddr);
-+	if (!ret)
++	if (!ret && entry->full)
 +		offload->fast_full_zcam_used++;
-+
++	if (ret == -ENOSPC && entry->full && !prefer_ddr)
++		return zx279133_ddr_alloc(offload, entry, selector);
 +	return ret;
 +}
 +
@@ -517,6 +505,11 @@ Publish paired rules only to natflow through its asynchronous API.
 +	/* A reset must not become a large unsigned delta. */
 +	if (packets < entry->packets || bytes < entry->bytes)
 +		return -EIO;
++	/* Packets and bytes are read separately. Keep early bytes for the
++	 * next packet delta, which the natflow client can account.
++	 */
++	if (packets == entry->packets)
++		return 0;
 +	stats->bytes += zx279133_flow_ip_bytes(entry, packets - entry->packets,
 +					      bytes - entry->bytes);
 +	stats->packets += packets - entry->packets;
@@ -983,7 +976,7 @@ Publish paired rules only to natflow through its asynchronous API.
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-offload-natflow.h
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,402 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Included by zx279133-offload.c. */
 +
@@ -1214,8 +1207,11 @@ Publish paired rules only to natflow through its asynchronous API.
 +	ret = zte_nppt_begin(np);
 +	if (ret)
 +		return ret;
-+	ret = -EOPNOTSUPP;
-+	if (READ_ONCE(offload->detached) || zte_nppt_flow_ready(np))
++	ret = -ENODEV;
++	if (READ_ONCE(offload->detached))
++		goto out;
++	ret = zte_nppt_flow_ready(np);
++	if (ret)
 +		goto out;
 +	ret = zx279133_natflow_specs(offload, req, spec);
 +	if (ret)

@@ -151,7 +151,10 @@ struct zx279133_flow_data {
 
 struct zx279133_flow_counters { u64 bytes, packets; };
 struct zx279133_flow_entry {
-	bool retired, pppoe, wan_vlan;
+	bool retired, pppoe, wan_vlan, full;
+	u8 key[16], zblock, zcell, zaddr;
+	u16 stat;
+	u64 bytes, packets;
 	struct zx279133_flow_counters stats;
 };
 
@@ -161,6 +164,7 @@ struct zx279133_flow_offload {
 	struct zte_nppt *np;
 	struct zx279133_flow_entry *flows[64];
 	bool detached;
+	u16 fast_full_zcam_used;
 };
 
 struct zx279133_eth {
@@ -180,6 +184,91 @@ static bool fail_reply, fail_delete, fail_write;
 static struct zx279133_flow_spec programmed[2];
 static u8 actions[2][ZX279133_FAST_DATA_SIZE];
 
+static int zcam_error, ddr_error, ready_error;
+static char slot_order[3];
+static unsigned int slot_calls;
+static u64 hw_packets, hw_bytes;
+
+static int zte_nppt_zcam_alloc(struct zte_nppt *hw, const u8 *key, u8 selector,
+			       u8 *block, u8 *cell, u8 *addr)
+{
+	assert(slot_calls < 2);
+	slot_order[slot_calls++] = 'Z';
+	return zcam_error;
+}
+
+static int zx279133_ddr_alloc(struct zx279133_flow_offload *o,
+			       struct zx279133_flow_entry *entry, u8 selector)
+{
+	assert(slot_calls < 2);
+	slot_order[slot_calls++] = 'D';
+	return ddr_error;
+}
+
+static int zte_nppt_stats_read(struct zte_nppt *hw, u16 id, u64 *packets, u64 *bytes)
+{
+	*packets = hw_packets;
+	*bytes = hw_bytes;
+	return 0;
+}
+
+/* NPPT SLOT AND COUNTER */
+
+static void test_slots(void)
+{
+	static const struct {
+		bool full;
+		u16 used;
+		int zcam, ddr, result;
+		const char *order;
+	} cases[] = {
+		{ false, 0, 0, 0, 0, "Z" },
+		{ false, 0, -ENOSPC, 0, -ENOSPC, "Z" },
+		{ true, 0, 0, 0, 0, "Z" },
+		{ true, 0, -ENOSPC, 0, 0, "ZD" },
+		{ true, 0, -EIO, 0, -EIO, "Z" },
+		{ true, 0, -EAGAIN, 0, -EAGAIN, "Z" },
+		{ true, ZX279133_FAST_FULL_ZCAM_LIMIT, 0, 0, 0, "D" },
+		{ true, ZX279133_FAST_FULL_ZCAM_LIMIT, 0, -ENOSPC, 0, "DZ" },
+		{ true, ZX279133_FAST_FULL_ZCAM_LIMIT, -EIO, -ENOSPC, -EIO, "DZ" },
+		{ true, ZX279133_FAST_FULL_ZCAM_LIMIT, -ENOSPC, -ENOSPC, -ENOSPC, "DZ" },
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		struct zx279133_flow_offload o = { .fast_full_zcam_used = cases[i].used };
+		struct zx279133_flow_entry entry = { .full = cases[i].full };
+		bool claimed_zcam;
+
+		zcam_error = cases[i].zcam;
+		ddr_error = cases[i].ddr;
+		memset(slot_order, 0, sizeof(slot_order));
+		slot_calls = 0;
+		assert(zx279133_flow_slot_alloc(&o, &entry, 0) == cases[i].result);
+		assert(!strcmp(slot_order, cases[i].order));
+		claimed_zcam = entry.full && !zcam_error && strchr(slot_order, 'Z');
+		assert(o.fast_full_zcam_used == cases[i].used + claimed_zcam);
+	}
+}
+
+static void test_counter_sampling(void)
+{
+	struct zx279133_flow_entry entry = { .pppoe = true, .wan_vlan = true };
+	struct zx279133_flow_counters stats = {};
+
+	hw_packets = 0;
+	hw_bytes = 130;
+	assert(!zx279133_flow_counter_collect(&offload, &entry, &stats));
+	assert(!stats.bytes && !stats.packets && !entry.bytes);
+	hw_packets = 1;
+	assert(!zx279133_flow_counter_collect(&offload, &entry, &stats));
+	assert(stats.packets == 1 && stats.bytes == 100);
+	assert(!zx279133_flow_counter_collect(&offload, &entry, &stats));
+	assert(stats.packets == 1 && stats.bytes == 100);
+	hw_packets = hw_bytes = 0;
+	assert(zx279133_flow_counter_collect(&offload, &entry, &stats) == -EIO);
+}
+
 static int zte_nppt_begin(struct zte_nppt *hw)
 {
 	assert(!hw->locked);
@@ -196,7 +285,7 @@ static void zte_nppt_end(struct zte_nppt *hw)
 static int zte_nppt_flow_ready(struct zte_nppt *hw)
 {
 	assert(hw->locked);
-	return 0;
+	return ready_error;
 }
 
 static int dev_get_iflink(struct net_device *dev)
@@ -918,6 +1007,12 @@ int main(void)
 	zx279133_natflow_poll(NULL);
 	assert(active.releases == 1 && !active.reports);
 
+	struct zx279133_natflow_pair pair = { .offload = &offload };
+	ready_error = -ENETDOWN;
+	assert(zx279133_natflow_install(&pair) == -ENETDOWN && !np.locked);
+	ready_error = 0;
+	test_slots();
+	test_counter_sampling();
 	test_optional_binding();
 	test_path_learning();
 	test_encap();
@@ -927,6 +1022,6 @@ int main(void)
 	zx279133_natflow_detach(&offload);
 	assert(submit(&ignored, false) == -EAGAIN);
 	assert(lan.refs == 1 && wan.refs == 1 && installed == removed);
-	puts("NPPT binding, lifecycle, rollback, PPPoE/VLAN, port pairs and directional counters passed");
+	puts("NPPT binding, rollback, PPPoE/VLAN, port pairs, ZCAM/DDR fallback and directional counters passed");
 	return 0;
 }

@@ -19,14 +19,14 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  #include "airoha_wed.h"
  
  static const struct net_device_ops airoha_netdev_ops;
-+static const struct net_device_ops airoha_an7563_netdev_ops;
++static const struct net_device_ops airoha_natflow_netdev_ops;
  
  static bool airoha_is_netdev(const struct net_device *netdev)
  {
 -	return netdev && netdev->netdev_ops == &airoha_netdev_ops;
 +	return netdev &&
 +		(netdev->netdev_ops == &airoha_netdev_ops ||
-+		 netdev->netdev_ops == &airoha_an7563_netdev_ops);
++		 netdev->netdev_ops == &airoha_natflow_netdev_ops);
  }
  
  static void econet_prepare_qdma_cfg(struct airoha_qdma_mips_cfg *cfg,
@@ -81,7 +81,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	.ndo_setup_tc		= airoha_gdm_dev_tc_setup,
  };
  
-+static const struct net_device_ops airoha_an7563_netdev_ops = {
++static const struct net_device_ops airoha_natflow_netdev_ops = {
 +	.ndo_init		= airoha_dev_init,
 +	.ndo_open		= airoha_dev_open,
 +	.ndo_stop		= airoha_dev_stop,
@@ -134,7 +134,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 -	netdev->netdev_ops = &airoha_netdev_ops;
 +	netdev->netdev_ops = airoha_is(eth, airoha_an7563, airoha_en7581,
 +				     airoha_an7583) ?
-+			      &airoha_an7563_netdev_ops : &airoha_netdev_ops;
++			      &airoha_natflow_netdev_ops : &airoha_netdev_ops;
  	netdev->ethtool_ops = &airoha_ethtool_ops;
  	if (econet) {
  		netdev->max_mtu = SKB_WITH_OVERHEAD(AIROHA_MAX_PACKET_SIZE) -
@@ -385,7 +385,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  		break;
  	}
  
-@@ -2512,8 +2585,9 @@ int airoha_ppe_remove_egress_flows(struc
+@@ -2513,8 +2586,9 @@ int airoha_ppe_remove_egress_flows(struc
  	lockdep_assert_held(&flow_offload_mutex);
  	if (!eth->ppe)
  		return 0;
@@ -397,7 +397,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	rhashtable_walk_enter(&eth->flow_table, &iter);
  	rhashtable_walk_start(&iter);
  	while ((e = rhashtable_walk_next(&iter))) {
-@@ -2733,6 +2807,1231 @@ error_npu_put:
+@@ -2734,6 +2808,1223 @@ error_npu_put:
  	return err;
  }
  
@@ -806,13 +806,15 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +	memcpy(data.eth.h_dest, dest->eth_dest, ETH_ALEN);
 +	if (dest->flags & FLOW_OFFLOAD_PATH_VLAN) {
 +		if (dest->vlan_proto != htons(ETH_P_8021Q) ||
-+		    dest->vlan_id > VLAN_VID_MASK)
++		    dest->vlan_id >= VLAN_VID_MASK)
 +			return -EOPNOTSUPP;
 +		data.vlan.hdr[0].id = dest->vlan_id;
 +		data.vlan.hdr[0].proto = dest->vlan_proto;
 +		data.vlan.num = 1;
 +	}
 +	if (dest->flags & FLOW_OFFLOAD_PATH_PPPOE) {
++		if (!dest->pppoe_sid || dest->pppoe_sid == U16_MAX)
++			return -EOPNOTSUPP;
 +		data.pppoe.sid = dest->pppoe_sid;
 +		data.pppoe.num = 1;
 +	}
@@ -913,12 +915,36 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +		(hash >> 28)) << 2;
 +}
 +
++static u32 airoha_ppe_natflow_skb_bucket(struct airoha_ppe *ppe,
++					const struct airoha_ppe_skb_tuple *tuple)
++{
++	struct airoha_foe_entry entry = {};
++	struct airoha_flow_data data = {};
++
++	data.src_port = cpu_to_be16(tuple->src_port);
++	data.dst_port = cpu_to_be16(tuple->dst_port);
++	if (tuple->family == AIROHA_PPE_TUPLE_IPV4) {
++		entry.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE,
++				      PPE_PKT_TYPE_IPV4_HNAPT);
++		data.v4.src_addr = tuple->v4.src;
++		data.v4.dst_addr = tuple->v4.dst;
++		airoha_ppe_foe_entry_set_ipv4_tuple(&entry, &data, false);
++	} else {
++		entry.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE,
++				      PPE_PKT_TYPE_IPV6_ROUTE_5T);
++		data.v6.src_addr = tuple->v6.src;
++		data.v6.dst_addr = tuple->v6.dst;
++		airoha_ppe_foe_entry_set_ipv6_tuple(&entry, &data);
++	}
++	entry.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP,
++			       tuple->l4proto == IPPROTO_UDP);
++	return airoha_ppe_natflow_hash(ppe, &entry);
++}
++
 +u8 airoha_ppe_natflow_tx_port(struct airoha_ppe *ppe, struct sk_buff *skb)
 +{
 +	struct airoha_ppe_skb_tuple tuple;
 +	struct airoha_natflow_entry *natflow;
-+	struct airoha_foe_entry entry = {};
-+	struct airoha_flow_data data = {};
 +	u8 port = FE_PSE_PORT_PPE1;
 +	u32 bucket;
 +	int i, dir;
@@ -928,24 +954,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +	    !airoha_ppe_skb_tuple_is_candidate(&tuple))
 +		return port;
 +
-+	data.src_port = cpu_to_be16(tuple.src_port);
-+	data.dst_port = cpu_to_be16(tuple.dst_port);
-+	if (tuple.family == AIROHA_PPE_TUPLE_IPV4) {
-+		entry.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE,
-+				      PPE_PKT_TYPE_IPV4_HNAPT);
-+		data.v4.src_addr = tuple.v4.src;
-+		data.v4.dst_addr = tuple.v4.dst;
-+		airoha_ppe_foe_entry_set_ipv4_tuple(&entry, &data, false);
-+	} else {
-+		entry.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE,
-+				      PPE_PKT_TYPE_IPV6_ROUTE_5T);
-+		data.v6.src_addr = tuple.v6.src;
-+		data.v6.dst_addr = tuple.v6.dst;
-+		airoha_ppe_foe_entry_set_ipv6_tuple(&entry, &data);
-+	}
-+	entry.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP,
-+			       tuple.l4proto == IPPROTO_UDP);
-+	bucket = airoha_ppe_natflow_hash(ppe, &entry);
++	bucket = airoha_ppe_natflow_skb_bucket(ppe, &tuple);
 +
 +	spin_lock_bh(&ppe->natflow_lock);
 +	for (i = 0; i < AIROHA_NATFLOW_PPE_SRAM_WAYS; i++) {
@@ -1516,8 +1525,6 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +	struct airoha_ppe *ppe = dev->priv;
 +	struct airoha_ppe_skb_tuple tuple;
 +	struct airoha_natflow_entry *natflow;
-+	struct airoha_foe_entry entry = {};
-+	struct airoha_flow_data data = {};
 +	u32 bucket, sw_idx;
 +	int i, dir, err;
 +
@@ -1529,22 +1536,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +	    !airoha_ppe_skb_tuple_is_candidate(&tuple))
 +		return false;
 +
-+	data.src_port = cpu_to_be16(tuple.src_port);
-+	data.dst_port = cpu_to_be16(tuple.dst_port);
-+	if (tuple.family == AIROHA_PPE_TUPLE_IPV4) {
-+		entry.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE,
-+				      PPE_PKT_TYPE_IPV4_HNAPT);
-+		data.v4.src_addr = tuple.v4.src;
-+		data.v4.dst_addr = tuple.v4.dst;
-+		airoha_ppe_foe_entry_set_ipv4_tuple(&entry, &data, false);
-+	} else {
-+		entry.ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE,
-+				      PPE_PKT_TYPE_IPV6_ROUTE_5T);
-+		data.v6.src_addr = tuple.v6.src;
-+		data.v6.dst_addr = tuple.v6.dst;
-+		airoha_ppe_foe_entry_set_ipv6_tuple(&entry, &data);
-+	}
-+	bucket = airoha_ppe_natflow_hash(ppe, &entry);
++	bucket = airoha_ppe_natflow_skb_bucket(ppe, &tuple);
 +	if (((sw_idx % airoha_ppe_natflow_num_entries(ppe)) &
 +	     ~(AIROHA_NATFLOW_PPE_SRAM_WAYS - 1)) != bucket)
 +		return false;
@@ -1629,7 +1621,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data)
  {
  	struct airoha_ppe *ppe = dev->priv;
-@@ -2748,6 +4047,10 @@ int airoha_ppe_setup_tc_block_cb(struct
+@@ -2749,6 +4040,10 @@ int airoha_ppe_setup_tc_block_cb(struct
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -1640,7 +1632,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	if (!eth->npu && !eth->ppe->offload_setup_done) {
  		dev_info(eth->dev, "NPU not attached, setting up offload\n");
  		err = airoha_ppe_offload_setup(eth);
-@@ -2896,7 +4199,7 @@ static void airoha_ppe_common_disable(st
+@@ -2897,7 +4192,7 @@ static void airoha_ppe_common_disable(st
  
  static int airoha_ppe_datapath_init(struct airoha_eth *eth)
  {
@@ -1649,7 +1641,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	u32 ppe_num_entries;
  	struct airoha_ppe *ppe;
  
-@@ -2911,8 +4214,14 @@ static int airoha_ppe_datapath_init(stru
+@@ -2912,8 +4207,14 @@ static int airoha_ppe_datapath_init(stru
  	spin_lock_init(&ppe->smac_lock);
  	ppe->common.dev.ops.setup_tc_block_cb = airoha_ppe_setup_tc_block_cb;
  	ppe->common.dev.ops.check_skb = airoha_ppe_check_skb;
@@ -1664,7 +1656,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  
  	ppe_num_entries = airoha_ppe_get_total_num_entries(ppe);
  	foe_size = ppe_num_entries * AIROHA_FOE_ENTRY_SIZE;
-@@ -2927,13 +4236,24 @@ static int airoha_ppe_datapath_init(stru
+@@ -2928,13 +4229,24 @@ static int airoha_ppe_datapath_init(stru
  		dev_err(eth->dev, "OOM allocating FOE flows array\n");
  		return -ENOMEM;
  	}
@@ -1692,7 +1684,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	}
  
  	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
-@@ -3004,6 +4324,8 @@ static void airoha_ppe_datapath_deinit(s
+@@ -3005,6 +4317,8 @@ static void airoha_ppe_datapath_deinit(s
  	struct airoha_npu *npu;
  	struct airoha_ppe *ppe = eth->ppe;
  
@@ -1712,7 +1704,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  #define PPP_VERSION	"2.4.2"
  
  /*
-@@ -1620,6 +1622,35 @@ static int ppp_fill_forward_path(struct
+@@ -1620,6 +1622,36 @@ static int ppp_fill_forward_path(struct
  	return chan->ops->fill_forward_path(ctx, path, chan);
  }
  
@@ -1723,7 +1715,8 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +	struct channel *pch;
 +	int ret = -ENODEV;
 +
-+	if (ppp->flags & SC_MULTILINK)
++	/* A lower STOP may sleep waiting for network readers. */
++	if ((ppp->flags & SC_MULTILINK) || (path->flags & FLOW_OFFLOAD_PATH_STOP))
 +		return -EOPNOTSUPP;
 +
 +	rcu_read_lock();
@@ -1748,7 +1741,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  static const struct net_device_ops ppp_netdev_ops = {
  	.ndo_init	 = ppp_dev_init,
  	.ndo_uninit      = ppp_dev_uninit,
-@@ -1627,6 +1658,7 @@ static const struct net_device_ops ppp_n
+@@ -1627,6 +1659,7 @@ static const struct net_device_ops ppp_n
  	.ndo_siocdevprivate = ppp_net_siocdevprivate,
  	.ndo_get_stats64 = ppp_get_stats64,
  	.ndo_fill_forward_path = ppp_fill_forward_path,
@@ -1767,28 +1760,30 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  #include <linux/nsproxy.h>
  #include <net/net_namespace.h>
  #include <net/netns/generic.h>
-@@ -1007,9 +1009,30 @@ static int pppoe_fill_forward_path(struc
+@@ -1001,9 +1003,32 @@ static int pppoe_fill_forward_path(struc
  	return 0;
  }
  
 +static int pppoe_flow_offload_check(struct ppp_channel *chan,
 +				    flow_offload_hw_path_t *path)
 +{
-+	struct sock *sk = (struct sock *)chan->private;
++	struct sock *sk = chan->private;
 +	struct pppox_sock *po = pppox_sk(sk);
-+	struct net_device *dev = po->pppoe_dev;
++	flow_offload_hw_path_t lower = *path;
 +
-+	if (sock_flag(sk, SOCK_DEAD) ||
-+	    !(sk->sk_state & PPPOX_CONNECTED) || !dev)
++	lower.dev = READ_ONCE(po->pppoe_dev);
++	if (sock_flag(sk, SOCK_DEAD) || !(READ_ONCE(sk->sk_state) & PPPOX_CONNECTED) ||
++	    !lower.dev)
 +		return -ENODEV;
++	if (path->flags & FLOW_OFFLOAD_PATH_PPPOE)
++		return -EEXIST;
 +
++	/* The netdevice notifier also uses this flag to identify a PPPoE session. */
 +	path->flags |= FLOW_OFFLOAD_PATH_PPPOE;
-+	path->dev = dev;
-+
-+	if (path->dev->netdev_ops->ndo_flow_offload_check)
-+		return path->dev->netdev_ops->ndo_flow_offload_check(path);
-+
-+	return 0;
++	lower.flags = path->flags;
++	lower.pppoe_sid = be16_to_cpu(po->num);
++	ether_addr_copy(lower.eth_dest, po->pppoe_pa.remote);
++	return flow_offload_check_lower(path, &lower);
 +}
 +
  static const struct ppp_channel_ops pppoe_chan_ops = {
@@ -1915,71 +1910,16 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  #define NPU_RX1_DESC_NUM	512
 --- a/include/net/netfilter/nf_flow_table.h
 +++ b/include/net/netfilter/nf_flow_table.h
-@@ -193,6 +193,64 @@ struct flow_offload {
- 	struct rcu_head				rcu_head;
- };
- 
-+#define FLOW_OFFLOAD_PATH_ETHERNET      BIT(0)
-+#define FLOW_OFFLOAD_PATH_VLAN          BIT(1)
-+#define FLOW_OFFLOAD_PATH_PPPOE         BIT(2)
-+#define FLOW_OFFLOAD_PATH_DSA           BIT(3)
-+#define FLOW_OFFLOAD_PATH_STOP          BIT(4)
-+#define FLOW_OFFLOAD_PATH_EXTDEV        BIT(5)
-+#define FLOW_OFFLOAD_PATH_WED_DIS       BIT(6)
-+#define FLOW_OFFLOAD_PATH_WLAN_CHANGE   BIT(9)
-+#define FLOW_OFFLOAD_PATH_BRIDGE        BIT(7)
-+#define FLOW_OFFLOAD_PATH_DEL           BIT(8)
+@@ -9,6 +9,9 @@
+ #include <linux/netfilter.h>
+ #include <linux/netfilter/nf_conntrack_tuple_common.h>
+ #include <net/flow_offload.h>
++#include <net/natflow.h>
 +
-+struct flow_offload_tuple_fake {
-+	union {
-+		struct in_addr          src_v4;
-+		struct in6_addr         src_v6;
-+	};
-+	union {
-+		struct in_addr          dst_v4;
-+		struct in6_addr         dst_v6;
-+	};
-+	struct {
-+		__be16                  src_port;
-+		__be16                  dst_port;
-+	};
-+
-+	u8                              l3proto;
-+	u8                              l4proto;
-+};
-+
-+struct flow_offload_tuple_rhash_fake {
-+	struct flow_offload_tuple_fake	tuple;
-+};
-+
-+struct flow_offload_fake {
-+	struct flow_offload_tuple_rhash_fake    tuplehash[FLOW_OFFLOAD_DIR_MAX];
-+	u32                                     flags;
-+	u32                                     timeout;
-+	union {
-+		/* Your private driver data here. */
-+		void *priv;
-+	};
-+};
-+
-+struct flow_offload_hw_path_fake {
-+	struct net_device *dev;
-+	u32 flags;
-+
-+	u8 eth_src[ETH_ALEN];
-+	u8 eth_dest[ETH_ALEN];
-+	u16 vlan_proto;
-+	u16 vlan_id;
-+	u16 pppoe_sid;
-+	/* Native MTK port, or ((MxL VID & 0x3ff) << 5) | physical port.
-+	 * The conduit identifies the tag protocol; 0xffff means no DSA.
-+	 */
-+	u16 dsa_port;
-+};
-+
- #define NF_FLOW_TIMEOUT (30 * HZ)
- #define nf_flowtable_time_stamp	(u32)jiffies
- 
++#define FLOW_OFFLOAD_PATH_WLAN_CHANGE BIT(9)
+ #include <net/dst.h>
+ #include <linux/if_pppox.h>
+ #include <linux/ppp_defs.h>
 --- a/net/8021q/vlan_dev.c
 +++ b/net/8021q/vlan_dev.c
 @@ -28,6 +28,7 @@
@@ -1990,31 +1930,32 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  
  #include "vlan.h"
  #include "vlanproc.h"
-@@ -981,6 +982,23 @@ static const struct macsec_ops macsec_of
+@@ -1012,6 +1013,24 @@ static const struct macsec_ops macsec_of
  
  #endif
  
 +static int vlan_dev_flow_offload_check(flow_offload_hw_path_t *path)
 +{
-+	struct net_device *dev = path->dev;
-+	struct vlan_dev_priv *vlan = vlan_dev_priv(dev);
++	struct vlan_dev_priv *vlan = vlan_dev_priv(path->dev);
++	flow_offload_hw_path_t lower = *path;
 +
 +	if (path->flags & FLOW_OFFLOAD_PATH_VLAN)
 +		return -EEXIST;
 +
-+	path->flags |= FLOW_OFFLOAD_PATH_VLAN;
-+	path->dev = vlan->real_dev;
-+
-+	if (vlan->real_dev->netdev_ops->ndo_flow_offload_check)
-+		return vlan->real_dev->netdev_ops->ndo_flow_offload_check(path);
-+
-+	return 0;
++	lower.flags |= FLOW_OFFLOAD_PATH_VLAN;
++	/* DEL carries the original and reply FOE indices in these fields. */
++	if (!(path->flags & FLOW_OFFLOAD_PATH_DEL)) {
++		lower.vlan_proto = vlan->vlan_proto;
++		lower.vlan_id = vlan->vlan_id;
++	}
++	lower.dev = vlan->real_dev;
++	return flow_offload_check_lower(path, &lower);
 +}
 +
  static const struct ethtool_ops vlan_ethtool_ops = {
  	.get_link_ksettings	= vlan_ethtool_get_link_ksettings,
  	.get_drvinfo	        = vlan_ethtool_get_drvinfo,
-@@ -1020,6 +1038,7 @@ static const struct net_device_ops vlan_
+@@ -1051,6 +1070,7 @@ static const struct net_device_ops vlan_
  	.ndo_fix_features	= vlan_dev_fix_features,
  	.ndo_get_iflink		= vlan_dev_get_iflink,
  	.ndo_fill_forward_path	= vlan_dev_fill_forward_path,
@@ -2032,34 +1973,47 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  
  #include <linux/uaccess.h>
  #include <net/netdev_lock.h>
-@@ -430,6 +431,26 @@ static int br_fill_forward_path(struct n
+@@ -430,6 +431,39 @@ static int br_fill_forward_path(struct n
  	return 0;
  }
  
 +static int br_flow_offload_check(flow_offload_hw_path_t *path)
 +{
-+	struct net_device *dev = path->dev;
-+	struct net_bridge *br = netdev_priv(dev);
-+	struct net_bridge_fdb_entry *dst;
++	struct net_device_path_ctx ctx = { .dev = path->dev };
++	struct net_device_path hop = {};
++	flow_offload_hw_path_t lower = *path;
++	int err;
 +
 +	if (!(path->flags & FLOW_OFFLOAD_PATH_ETHERNET))
 +		return -EINVAL;
++	if (path->flags & (FLOW_OFFLOAD_PATH_DEL | FLOW_OFFLOAD_PATH_STOP))
++		return -EOPNOTSUPP;
 +
-+	dst = br_fdb_find_rcu(br, path->eth_dest, path->vlan_id);
-+	if (!dst || !dst->dst)
-+		return -ENOENT;
-+
-+	path->dev = dst->dst->dev;
-+	if (path->dev->netdev_ops->ndo_flow_offload_check)
-+		return path->dev->netdev_ops->ndo_flow_offload_check(path);
-+
-+	return 0;
++	ether_addr_copy(ctx.daddr, path->eth_dest);
++	if (path->flags & FLOW_OFFLOAD_PATH_VLAN) {
++		ctx.vlan[0].id = path->vlan_id;
++		ctx.vlan[0].proto = path->vlan_proto;
++		ctx.num_vlans = 1;
++	}
++	rcu_read_lock();
++	err = br_fill_forward_path(&ctx, &hop);
++	if (!err) {
++		/* The caller only retains the lower device and DSA port. */
++		if (hop.bridge.vlan_mode == DEV_PATH_BR_VLAN_KEEP) {
++			lower.dev = (struct net_device *)ctx.dev;
++			err = flow_offload_check_lower(path, &lower);
++		} else {
++			err = -EOPNOTSUPP;
++		}
++	}
++	rcu_read_unlock();
++	return err;
 +}
 +
  static const struct ethtool_ops br_ethtool_ops = {
  	.get_drvinfo		 = br_getinfo,
  	.get_link		 = ethtool_op_get_link,
-@@ -471,6 +492,7 @@ static const struct net_device_ops br_ne
+@@ -471,6 +505,7 @@ static const struct net_device_ops br_ne
  	.ndo_bridge_dellink	 = br_dellink,
  	.ndo_features_check	 = passthru_features_check,
  	.ndo_fill_forward_path	 = br_fill_forward_path,
@@ -2093,7 +2047,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  
  #include "conduit.h"
  #include "dsa.h"
-@@ -2601,6 +2603,49 @@ static int dsa_user_hwtstamp_set(struct
+@@ -2601,6 +2603,46 @@ static int dsa_user_hwtstamp_set(struct
  	return ds->ops->port_hwtstamp_set(ds, dp->index, cfg, extack);
  }
  
@@ -2101,6 +2055,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +{
 +	struct net_device *dev = path->dev;
 +	struct dsa_port *dp;
++	flow_offload_hw_path_t lower = *path;
 +
 +	if (!(path->flags & FLOW_OFFLOAD_PATH_ETHERNET))
 +		return -EINVAL;
@@ -2112,7 +2067,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +		if (!dp->index || dp->index > 16)
 +			return -EOPNOTSUPP;
 +		/* The outer VID's top two bits are always 11. */
-+		path->dsa_port = ((dsa_tag_8021q_standalone_vid(dp) & 0x3ff) << 5) |
++		lower.dsa_port = ((dsa_tag_8021q_standalone_vid(dp) & 0x3ff) << 5) |
 +				 dp->index;
 +		break;
 +#if IS_ENABLED(CONFIG_NET_DSA_TAG_YT922X)
@@ -2120,30 +2075,26 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 +		/* The software tagger supplies access-port PVIDs. */
 +		if (dsa_port_is_vlan_filtering(dp) || dp->index > 8)
 +			return -EOPNOTSUPP;
-+		path->dsa_port = dp->index;
++		lower.dsa_port = dp->index;
 +		break;
 +#endif
 +	case DSA_TAG_PROTO_MTK:
 +		if (dp->index >= 32)
 +			return -EOPNOTSUPP;
-+		path->dsa_port = dp->index;
++		lower.dsa_port = dp->index;
 +		break;
 +	default:
 +		return -EOPNOTSUPP;
 +	}
-+	path->dev = dsa_user_to_conduit(dev);
-+	path->flags |= FLOW_OFFLOAD_PATH_DSA;
-+
-+	if (path->dev->netdev_ops->ndo_flow_offload_check)
-+		return path->dev->netdev_ops->ndo_flow_offload_check(path);
-+
-+	return 0;
++	lower.dev = dsa_user_to_conduit(dev);
++	lower.flags |= FLOW_OFFLOAD_PATH_DSA;
++	return flow_offload_check_lower(path, &lower);
 +}
 +
  static const struct net_device_ops dsa_user_netdev_ops = {
  	.ndo_open		= dsa_user_open,
  	.ndo_stop		= dsa_user_close,
-@@ -2622,6 +2667,7 @@ static const struct net_device_ops dsa_u
+@@ -2622,6 +2664,7 @@ static const struct net_device_ops dsa_u
  	.ndo_vlan_rx_kill_vid	= dsa_user_vlan_rx_kill_vid,
  	.ndo_change_mtu		= dsa_user_change_mtu,
  	.ndo_fill_forward_path	= dsa_user_fill_forward_path,

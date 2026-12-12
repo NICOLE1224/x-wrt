@@ -23,6 +23,8 @@ struct ppe_flow_data {
 	u16 pppoe_sid;
 	bool pppoe_valid;
 	u16 mtu;
+	u8 vp;
+
 	struct net_device *odev;
 	/* The profile the entry is given; filled only where the flowtable
 	 * reports a priority, and zero means DSCP still decides.
@@ -36,6 +38,11 @@ struct ppe_flow_entry {
 	 * with, after translation, source first.
 	 */
 	u64 xdev;
+	/* The device xdev names, by pointer: set with the index and cleared by
+	 * the netdev notifier when the device unregisters, before the grace
+	 * period its readers are bound by.
+	 */
+	struct net_device __rcu *xndev;
 	unsigned long ct;
 	u16 vid;
 	u8 xport;
@@ -71,6 +78,7 @@ struct ppe_flow_entry {
 	int uplink;
 	int in_uplink;
 	int session;
+	struct ppe_vp_flow vpf;
 	u8 iport;
 	u8 oport;
 	u16 ivid;
@@ -91,6 +99,7 @@ struct ppe_flow_entry *ppe_flow_create(struct qca_ppe_priv *priv,
 void ppe_flow_free(struct qca_ppe_priv *priv, struct ppe_flow_entry *entry);
 int ppe_flow_poll(struct qca_ppe_priv *priv, struct ppe_flow_entry *entry,
 		  u32 *packets, u64 *bytes);
+bool ppe_port_host_qdisc(struct qca_ppe_priv *priv, int port);
 int ppe_flow_src_if(struct qca_ppe_priv *priv, int iport, u16 vid);
 int ppe_flow_path_get(struct qca_ppe_priv *priv,
 		      const struct ppe_flow_data *data, int port,

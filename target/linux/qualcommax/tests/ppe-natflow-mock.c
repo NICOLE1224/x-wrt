@@ -194,6 +194,7 @@ static void dev_put(struct net_device *d) { assert(--d->refs >= 1); }
 static bool is_valid_ether_addr(const u8 *p) { return !(p[0] & 1) && memcmp(p, "\0\0\0\0\0\0", 6); }
 struct ppe_data { u32 num_flow_entries; };
 struct ppe_uplink { int ref, port, vid, vsi; };
+enum { PPE_REJECT_HOST_QDISC };
 struct qca_ppe_priv {
 	struct dsa_switch ds;
 	struct ppe_natflow *natflow;
@@ -203,6 +204,8 @@ struct qca_ppe_priv {
 	u8 port_vsi[8];
 	u8 pvid_vsi[8];
 	u32 flow_stale;
+	bool host_qdisc[8];
+	u32 flow_reject[1];
 	struct ppe_uplink uplink[16];
 	const struct ppe_data *data;
 };
@@ -222,6 +225,11 @@ struct ppe_flow_entry {
 	u64 bytes;
 };
 static int ppe_flow_ht_params;
+static bool ppe_port_host_qdisc(struct qca_ppe_priv *priv, int port)
+{
+	lockdep_assert_held(&priv->flow_lock);
+	return priv->host_qdisc[port];
+}
 static int ppe_flow_ingress_vsi(struct qca_ppe_priv *p, int port, u16 vid)
 { return vid ? (vid == 100 ? 10 : -EOPNOTSUPP) : (p->pvid_vsi[port] ?: p->port_vsi[port]); }
 static int ppe_uplink_find(struct qca_ppe_priv *p, int port, u16 vid)
@@ -504,6 +512,19 @@ int main(void)
 	rcu_barrier();
 	assert(ct.ct_general == 1 && !rcu_pending);
 	finish(&ct);
+
+	/* A host qdisc on either port keeps both directions in software. */
+	for (int port = 1; port <= 2; port++) {
+		setup();
+		ct = connection();
+		encapsulate(&ct, 0, 7, 13);
+		priv.host_qdisc[port] = true;
+		natflow_async_try(&ct, &ct.nf);
+		run_ready(priv.natflow->wq);
+		assert(priv.flow_reject[PPE_REJECT_HOST_QDISC] == 1);
+		assert(!create_calls && !hardware_entries && ct.ct_general == 1);
+		finish(&ct);
+	}
 
 	setup(); ct = connection();
 	natflow_async_try(&ct, &ct.nf);

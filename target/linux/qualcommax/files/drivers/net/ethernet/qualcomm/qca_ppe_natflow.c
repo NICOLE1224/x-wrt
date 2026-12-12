@@ -255,6 +255,11 @@ static int ppe_natflow_install(struct ppe_natflow *nf,
 			ret = -ENODEV;
 			goto unlock;
 		}
+		if (ppe_port_host_qdisc(priv, dp->index)) {
+			priv->flow_reject[PPE_REJECT_HOST_QDISC]++;
+			ret = -EOPNOTSUPP;
+			goto unlock;
+		}
 		ppe_natflow_data(pair, !d, &data);
 		ret = ppe_flow_path_get(priv, &data, dp->index,
 					&pair->uplink[!d], &pair->session[!d]);

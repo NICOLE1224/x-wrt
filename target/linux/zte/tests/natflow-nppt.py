@@ -92,6 +92,10 @@ with tempfile.TemporaryDirectory(prefix="zte-natflow-test-") as temp:
     source = source.replace("/* NPPT VLAN POLICY */", policy)
     source = source.replace("/* NPPT FLOW SPEC */", flow_spec + "\n" + lan_lan_param)
     source = source.replace("/* NPPT ENCODING */", encoding)
+    limit, = re.findall(r"^#define ZX279133_FAST_FULL_ZCAM_LIMIT\s+\d+$", driver, re.M)
+    storage = [limit, function(driver, "static int zx279133_flow_slot_alloc("),
+               function(driver, "static int zx279133_flow_counter_collect(")]
+    source = source.replace("/* NPPT SLOT AND COUNTER */", "\n".join(storage))
     source = source.replace("/* NPPT WORKER */", without_includes(added_file(base_patch, worker)))
     port_driver = tmp / "drivers/net/ethernet/zte"
     port_driver.mkdir(parents=True)

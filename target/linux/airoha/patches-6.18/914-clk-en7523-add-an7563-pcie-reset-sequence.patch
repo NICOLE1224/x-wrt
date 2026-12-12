@@ -8,72 +8,70 @@ same external-device and host-controller reset sequence as EN7523 before
 the PCIe link can train.
 
 Add dedicated AN7563 clock data which retains the EN7581 clock and reset
-descriptions while using the vendor-documented PCIe reset sequence.  Keep
-the controller reset asserted for 600 ms as required by the AN7552/AN7563
-SDK before releasing PERST and waiting for the endpoint to become ready.
+descriptions while using the vendor-documented PCIe reset sequence.  Allow
+600 ms between releasing the controller reset and releasing endpoint
+PERST, preserving the AN7552/AN7563 SDK timing.
 
 Signed-off-by: PTPT52.AI <ptpt52@gmail.com>
 ---
- .../bindings/clock/airoha,en7523-scu.yaml     | 14 ++++++++------
- drivers/clk/clk-en7523.c                      | 30 ++++++++++++++++++++++++++++--
- 2 files changed, 37 insertions(+), 7 deletions(-)
-
 --- a/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
 +++ b/Documentation/devicetree/bindings/clock/airoha,en7523-scu.yaml
-@@ -28,11 +28,14 @@ description: |
+@@ -28,11 +28,15 @@
  
  properties:
    compatible:
 -    items:
 +    oneOf:
        - enum:
+           - airoha,an7583-scu
            - airoha,en7523-scu
            - airoha,en7581-scu
-           - airoha,an7583-scu
 +      - items:
 +          - const: airoha,an7563-scu
 +          - const: airoha,en7581-scu
++          - const: syscon
  
    reg:
      items:
-@@ -67,7 +70,8 @@ allOf:
+@@ -93,7 +97,8 @@
    - if:
        properties:
          compatible:
 -          const: airoha,en7581-scu
 +          contains:
-+            enum: [airoha,an7563-scu, airoha,en7581-scu]
++            const: airoha,en7581-scu
      then:
        properties:
          reg:
 --- a/drivers/clk/clk-en7523.c
 +++ b/drivers/clk/clk-en7523.c
-@@ -658,7 +658,8 @@ static int en7523_pci_is_enabled(struct
- 	return !!(val & REG_PCI_CONTROL_REFCLK_EN1);
+@@ -842,7 +842,7 @@
+ 	return !!(readl(cg->base + REG_PCI_CONTROL) & REG_PCI_CONTROL_REFCLK_EN1);
  }
  
 -static int en7523_pci_prepare(struct clk_hw *hw)
-+static int en7523_pci_prepare_reset(struct clk_hw *hw,
-+				    unsigned int reset_delay_ms)
++static int en7523_pci_prepare_reset(struct clk_hw *hw, unsigned int delay_ms)
  {
  	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
- 	struct regmap *map = cg->map;
-@@ -683,7 +684,10 @@ static int en7523_pci_prepare(struct clk
- 	regmap_set_bits(map, REG_RESET_CONTROL1, mask);
- 	msleep(100);
- 	regmap_clear_bits(map, REG_RESET_CONTROL1, mask);
+ 	struct device *dev = clk_hw_get_dev(hw);
+@@ -892,7 +892,10 @@
+ 		writel(val & ~mask, np_base + REG_RESET_CONTROL1);
+ 	}
+ 
 -	usleep_range(5000, 10000);
-+	if (reset_delay_ms)
-+		msleep(reset_delay_ms);
++	if (delay_ms)
++		msleep(delay_ms);
 +	else
 +		usleep_range(5000, 10000);
  
  	/* Release device */
- 	mask = REG_PCI_CONTROL_PERSTOUT1 | REG_PCI_CONTROL_PERSTOUT;
-@@ -695,6 +699,16 @@ static int en7523_pci_prepare(struct clk
- 	return 0;
- }
+ 	scoped_guard(spinlock_irqsave, &priv->lock) {
+@@ -911,6 +914,16 @@
+ 	msleep(250);
  
+ 	return 0;
++}
++
 +static int en7523_pci_prepare(struct clk_hw *hw)
 +{
 +	return en7523_pci_prepare_reset(hw, 0);
@@ -82,30 +80,30 @@ Signed-off-by: PTPT52.AI <ptpt52@gmail.com>
 +static int an7563_pci_prepare(struct clk_hw *hw)
 +{
 +	return en7523_pci_prepare_reset(hw, 600);
-+}
-+
- static void en7523_pci_unprepare(struct clk_hw *hw)
- {
- 	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
-@@ -1236,6 +1250,17 @@ static const struct en_clk_soc_data en75
- 	.hw_init = en7523_clk_hw_init,
+ }
+ 
+ static void __en7523_pci_unprepare(struct device *dev, struct en_clk_gate *cg)
+@@ -1842,6 +1855,19 @@
+ 	.pci_unprepare = __en7523_pci_unprepare,
  };
  
 +static const struct en_clk_soc_data an7563_data = {
-+	.base_clks = en7581_base_clks,
 +	.num_clocks = ARRAY_SIZE(en7581_base_clks) + 1,
++	.base_clks = en7581_base_clks,
++	.num_base_clocks = ARRAY_SIZE(en7581_base_clks),
 +	.pcie_ops = {
 +		.is_enabled = en7523_pci_is_enabled,
 +		.prepare = an7563_pci_prepare,
 +		.unprepare = en7523_pci_unprepare,
 +	},
 +	.hw_init = en7581_clk_hw_init,
++	.pci_unprepare = __en7523_pci_unprepare,
 +};
 +
  static const struct en_clk_soc_data en7581_data = {
- 	.base_clks = en7581_base_clks,
  	/* We increment num_clocks by 1 to account for additional PCIe clock */
-@@ -1262,6 +1287,7 @@ static const struct en_clk_soc_data an75
+ 	.num_clocks = ARRAY_SIZE(en7581_base_clks) + 1,
+@@ -1880,6 +1906,7 @@
  };
  
  static const struct of_device_id of_match_clk_en7523[] = {

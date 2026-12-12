@@ -28,6 +28,9 @@ zones, software token control and external devices stay in software.
 Flows that the native PPE path would hand to a CPU shaper also stay in software
 for natflow; its API does not provide the native flowtable cookie required by
 that path. Native nft shaper support remains available.
+If either physical port has a host-managed root qdisc, both natflow directions
+stay in software so traffic passes through that qdisc. Changing the root
+qdisc withdraws any previously installed pair on the port.
 
 The atomic submit copies both tuples and Ethernet headers, holds both devices,
 and queues an ordered worker. The worker uses the same entry/resource functions
@@ -72,7 +75,9 @@ the shared `offloaded` counter counts individual direction entries.
 
 ## Native nft scope
 
-- Ingress resolves to a user port of the PPE switch. Wired egress, VLAN and
+- Ingress resolves to a PPE switch port or an eligible virtual port of a
+  bridge in the initial network namespace. Virtual-port ingress supports TCP
+  and UDP on bridges with VLAN filtering disabled. Wired egress, VLAN and
   PPPoE paths share the native resource tables. Upstream also supports eligible
   Ethernet egress devices through the CPU port, including Wi-Fi forwarding,
   and can hand shaped flows to a software qdisc.
@@ -129,14 +134,10 @@ result is an ordinary refusal and does not latch this fault.
 
 ## Validation and remaining device checks
 
-Host validation on Linux 6.18.55 with this tree's generic and qualcommax patches:
+The generic and qualcommax patch stacks apply to Linux 6.18.66.
 
-- The complete generic and qualcommax kernel patch stack applies to the
-  Linux 6.18.55 sources. Netfilter VLAN fixes come from the generic upstream
-  stack; duplicate target-local copies are removed.
-- `qca_ppe.o` (all component objects), `qca_edma.o` and the QCA tagger
-  cross-compile for ARM64 with `aarch64-linux-gnu-gcc` and NF_FLOW_TABLE modular.
-  These are object builds, not a complete firmware or module-load test.
+- The IPQ60xx PPE, EDMA and QCA tagger objects cross-compile for ARM64 with
+  OpenWrt GCC 15.3.0. The builds cover both modular and disabled NF_FLOW_TABLE.
 - `python3 target/linux/qualcommax/tests/ppe-flow.py` compiles the actual driver's
   command functions with ASan/UBSan against a register mock. It checks consuming
   result reads, command ID wrap, bounds, failures/timeouts and counter carry.
@@ -145,7 +146,8 @@ Host validation on Linux 6.18.55 with this tree's generic and qualcommax patches
   runs the actual worker, shared release and client code against deterministic
   host mocks with ASan/UBSan. It covers pending/ready admission, SNAT/DNAT tuple
   direction, pair rollback, duplicate ownership, software-slot ABA, policy and
-  device invalidation, retry, counters, idle expiry, nft exclusion and teardown.
+  device invalidation, host qdiscs on either port, retry, counters, idle expiry,
+  nft exclusion and teardown.
   Encapsulation cases also exercise the production path preparation, release
   and MTU calculation, including an inbound PPPoE original direction, tagged
   PPPoE, path changes, allocation failures and a full 16-entry session table.

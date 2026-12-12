@@ -1852,7 +1852,7 @@ index 329ceca..ed677a2 100644
  		.ind_rx_ring_setup = mtk_wed_ind_rx_ring_setup,
 +		.rro_3_1_rx_ring_setup = mtk_wed_rro_3_1_rx_ring_setup,
  		.flow_flush = mtk_wed_flow_flush,
- 		.flow_idle = mtk_wed_flow_idle,
+ 		.flow_stats = mtk_wed_flow_stats,
  	};
 @@ -2961,14 +3450,20 @@ void mtk_wed_add_hw(struct device_node *np, struct mtk_eth *eth,
  	hw->wdma = wdma;
@@ -2309,7 +2309,7 @@ index 4847503..b63ef84 100644
 +				    void __iomem *regs);
  	void (*flow_flush)(struct mtk_wed_device *dev, u16 wcid,
  			   bool (*match)(const struct cfg80211_flow_info *info,
- 					 bool rx, void *arg),
+ 					 bool rx, const void *arg),
 @@ -261,13 +283,46 @@ mtk_wed_device_attach(struct mtk_wed_device *dev)
  	return ret;
  }
@@ -2377,7 +2377,7 @@ index 4847503..b63ef84 100644
 +	((_dev)->ops->rro_3_1_rx_ring_setup(_dev, _regs))
  #define mtk_wed_device_flow_flush(_dev, _wcid, _match, _arg) \
  	(_dev)->ops->flow_flush(_dev, _wcid, _match, _arg)
- #define mtk_wed_device_flow_idle(_dev, _wcid, _match, _arg) \
+ #define mtk_wed_device_flow_stats(_dev, _wcid, _match, _arg, _lastused) \
 @@ -339,12 +396,13 @@ static inline bool mtk_wed_device_active(struct mtk_wed_device *dev)
  	do {} while (0)
  #define mtk_wed_device_update_msg(_dev, _id, _msg, _len) -ENODEV
@@ -2392,4 +2392,4 @@ index 4847503..b63ef84 100644
 +#define mtk_wed_device_rro_3_1_rx_ring_setup(_dev, _regs) -ENODEV
  #define mtk_wed_device_flow_flush(_dev, _wcid, _match, _arg) \
  	do { (void)(_match); (void)(_arg); } while (0)
- #define mtk_wed_device_flow_idle(_dev, _wcid, _match, _arg) \
+ #define mtk_wed_device_flow_stats(_dev, _wcid, _match, _arg, _lastused) \
