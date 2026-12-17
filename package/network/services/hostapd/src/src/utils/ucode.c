@@ -180,24 +180,11 @@ uc_value_t *uc_wpa_freq_info(uc_vm_t *vm, size_t nargs)
 	ucv_object_add(ret, "center_seg1_idx", ucv_int64_new(0));
 	ucv_object_add(ret, "center_freq2", ucv_int64_new(0));
 
-	if (!sec_channel) {
-		ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(channel));
-		ucv_object_add(ret, "center_freq1", ucv_int64_new(freq_val));
-		return ret;
-	}
-
-	if (!width) {
+	if (!width || freq_val < 3000) {
 		ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(
 			freq_val < 3000 ? 0 : channel + 2 * sec_channel));
 		ucv_object_add(ret, "center_freq1",
 			      ucv_int64_new(freq_val + 10 * sec_channel));
-		return ret;
-	}
-
-	if (freq_val < 3000) {
-		ucv_object_add(ret, "center_seg0_idx", ucv_int64_new(0));
-		ucv_object_add(ret, "center_freq1",
-			       ucv_int64_new(freq_val + sec_channel * 10));
 		return ret;
 	}
 

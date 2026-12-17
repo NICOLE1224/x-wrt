@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile AN75xx board trees and validate the AN758x coherent DMA pools.
+"""Compile AN75xx board trees and validate the AN7581 and AN7583 coherent DMA pools.
 
 Usage: python3 npu-dma-dts.py KERNEL_DIR DTC
 Use dtc >= 1.7, plus gcc, fdtget and fdtoverlay in PATH.
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='airoha-dma-dts-') as directory:
 
     pools = 0
     for tree in trees:
-        if tree.name.startswith('an7563'):
+        if not tree.name.startswith(('an7581-', 'an7583-')):
             continue
         pool = '/reserved-memory/npu-dma-pool'
         children = subprocess.check_output(['fdtget', '-l', str(tree), '/reserved-memory'], text=True).split()

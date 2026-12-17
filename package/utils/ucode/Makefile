@@ -8,13 +8,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ucode
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL=https://github.com/ucode-lang/ucode.git
-PKG_SOURCE_DATE:=2026-11-30
-PKG_SOURCE_VERSION:=dcfb42fce160eba72cb351875cf3380d6c00270e
-PKG_MIRROR_HASH:=cc422fb08f9c3af46cbb23c1c5aa61097073a2e4acb3c0bf776e6808a217b0cc
+PKG_SOURCE_DATE:=2026-12-13
+PKG_SOURCE_VERSION:=fda347dd78e9e5be0bc52ec64ee8b99103ee4cbe
+PKG_MIRROR_HASH:=2364d0ef01f119365e003e84b8cf4ee92aef4cd97a4951fc2fdba7f9074b2712
 PKG_MAINTAINER:=
 PKG_LICENSE:=ISC
 
@@ -127,7 +127,7 @@ endef
 
 define Package/ucode/install
 	$(INSTALL_DIR) $(1)/usr/bin
-	$(CP) $(PKG_INSTALL_DIR)/usr/bin/u* $(1)/usr/bin/
+	$(CP) $(PKG_INSTALL_DIR)/usr/bin/{ucode,ucc,utpl} $(1)/usr/bin/
 endef
 
 define Package/libucode/install

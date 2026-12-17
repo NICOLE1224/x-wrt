@@ -116,6 +116,11 @@ function notify(status, name) {
 }
 
 setup(5180);
+let narrow = hap.test.iface_freq_info(iface, hostapd.data.config.phy0,
+	{ frequency: 5660, ch_width: 20, sec_chan_offset: 1 });
+check(narrow.sec_channel == 0 && narrow.center_freq1 == 5660 && narrow.center_seg0_idx == 132,
+	'direct switch stays within the reported 20 MHz link');
+check(freq_info(2412, 0, 0).center_seg0_idx == 0, '2.4 GHz HT20 has no center segment');
 check(index(hap.test.iface_gen_config(hostapd.data.config.phy0, false), 'start_disabled=1') < 0,
 	'AP starts without waiting for STA');
 for (let name in [ 'SCANNING', 'AUTHENTICATING', 'DISCONNECTED', 'INACTIVE' ])
@@ -128,7 +133,7 @@ check(switches[0].oper_chwidth == 2, 'try configured 160 MHz ceiling first');
 complete();
 check(event({ frequency: 5500, sec_chan_offset: 1, prepare: true }).ready,
 	'authentication proceeds after CSA');
-notify({ disabled: false, frequency: 5500, sec_chan_offset: 1 }, 'COMPLETED');
+notify({ disabled: false, frequency: 5500, sec_chan_offset: 1, ch_width: 80 }, 'COMPLETED');
 for (let name in [ 'DISCONNECTED', 'SCANNING', 'AUTHENTICATING', 'INACTIVE' ])
 	notify({ disabled: false }, name);
 check(state.frequency == 5500 && length(switches) == 1,
