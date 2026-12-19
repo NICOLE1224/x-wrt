@@ -445,7 +445,6 @@ define Build/initrd_compression
 	$(if $(CONFIG_TARGET_INITRAMFS_COMPRESSION_ZSTD),.zstd)
 endef
 
-
 define Build/fit-its
 	$(if $(filter external-with-rootfs external-static-with-rootfs,$(1)), \
 		$(call locked,dd if=$(IMAGE_ROOTFS) of=$(IMAGE_ROOTFS).pagesync bs=4096 conv=sync, \
@@ -466,6 +465,7 @@ define Build/fit-its
 		$(if $(DEVICE_DTS_DELIMITER),-l $(DEVICE_DTS_DELIMITER)) \
 		$(if $(DEVICE_DTS_LOADADDR),-s $(DEVICE_DTS_LOADADDR)) \
 		$(if $(DEVICE_DTS_OVERLAY),$(foreach dtso,$(DEVICE_DTS_OVERLAY), -O $(dtso):$(KERNEL_BUILD_DIR)/image-$(dtso).dtbo)) \
+		$(if $(DEVICE_DTS_MULTI),$(foreach multi,$(DEVICE_DTS_MULTI), -m $(multi))) \
 		$(if $(DEVICE_DTS_CONFIG),$(foreach cfg,$(DEVICE_DTS_CONFIG),-c $(cfg)),-c "config-1") \
 		-A $(LINUX_KARCH) -v $(LINUX_VERSION)
 endef

@@ -22,6 +22,7 @@ the standard polynomial, which matches the vendor csp_crc32.
 
 import argparse
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -66,6 +67,23 @@ def crc32(data):
 
 def put_u32(buf, ofs, value):
     struct.pack_into("<I", buf, ofs, value)
+
+
+def slot_version(version):
+    # Stock B5 accepted 19-byte labels. LuCI identifies the OS by its name.
+    limit = 19
+    build = re.fullmatch(r"(.+) (\S+)_b([0-9]{12})", version)
+    if not build or len(version) <= limit:
+        return version
+
+    dist, release, stamp = build.groups()
+    # Drop the century before giving up minute precision. Never cut a release
+    # number in the middle, as it could then identify a different release.
+    for suffix in (f"b{stamp}", f"b{stamp[2:]}", release):
+        label = f"{dist} {suffix}"
+        if len(label) <= limit:
+            return label
+    return dist if len(dist) <= limit else f"b{stamp}"
 
 
 def put_str(buf, ofs, size, text):
@@ -139,7 +157,8 @@ def main():
     ap.add_argument("rootfs", help="squashfs root filesystem")
     ap.add_argument("output", help="output package path")
     ap.add_argument("-v", "--version", help="version string (default: template)")
-    ap.add_argument("-p", "--product", help="product string (default: template)")
+    ap.add_argument("-p", "--product", default="ZXSLC SR1010",
+                    help="product string (default: %(default)s)")
     ap.add_argument("-b", "--build", help="build time string (default: template)")
     ap.add_argument("--openssl", default="openssl", help="openssl binary")
     args = ap.parse_args()
@@ -167,7 +186,7 @@ def main():
     fs_file_ofs = BODY_OFS + fs_body_ofs
 
     if args.version:
-        put_str(hdr, H_VERSION, 32, args.version)
+        put_str(hdr, H_VERSION, 32, slot_version(args.version))
     if args.product:
         put_str(hdr, H_PRODUCT, 52, args.product)
     if args.build:

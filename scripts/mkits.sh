@@ -3,7 +3,6 @@
 # Licensed under the terms of the GNU GPL License version 2 or later.
 #
 # Author: Peter Tyser <ptyser@xes-inc.com>
-# Modified for multi-DTB and multi-Config support.
 #
 # U-Boot firmware supports the booting of images in the Flattened Image
 # Tree (FIT) format.  The FIT format uses a device tree structure to
@@ -21,7 +20,7 @@ usage() {
 
 	printf "\n\t-A ==> set architecture to 'arch'"
 	printf "\n\t-C ==> set compression type 'comp'"
-	printf "\n\t-c ==> set config name 'config' (can be specified more than once)"
+	printf "\n\t-c ==> set config name 'config' (repeat in DTB order)"
 	printf "\n\t-a ==> set load address to 'addr' (hex)"
 	printf "\n\t-e ==> set entry point to 'entry' (hex)"
 	printf "\n\t-f ==> set device tree compatible string"
@@ -29,8 +28,9 @@ usage() {
 	printf "\n\t-v ==> set kernel version to 'version'"
 	printf "\n\t-k ==> include kernel image 'kernel'"
 	printf "\n\t-D ==> human friendly Device Tree Blob 'name'"
+	printf "\n\t-m ==> include multiple Device Tree Blobs 'name:dtb'"
 	printf "\n\t-n ==> fdt unit-address 'address'"
-	printf "\n\t-d ==> include Device Tree Blob 'dtb' (can be specified more than once)"
+	printf "\n\t-d ==> include Device Tree Blob 'dtb' (repeatable)"
 	printf "\n\t-r ==> include RootFS blob 'rootfs'"
 	printf "\n\t-H ==> specify hash algo instead of SHA1"
 	printf "\n\t-l ==> legacy mode character (@ etc otherwise -)"
@@ -47,25 +47,27 @@ ROOTFSNUM=1
 INITRDNUM=1
 HASH=sha1
 LOADABLES=
+MULTI_DTB=
+DTBS=
+CONFIGS=
 DTOVERLAY=
 DTADDR=
-DTBS=""
-CONFIGS=""
 
-while getopts ":A:a:c:C:D:d:e:f:i:k:l:n:o:O:v:r:s:H:" OPTION
+while getopts ":A:a:c:C:D:d:e:f:i:k:l:m:n:o:O:v:r:s:H:" OPTION
 do
 	case $OPTION in
 		A ) ARCH=$OPTARG;;
 		a ) LOAD_ADDR=$OPTARG;;
-		c ) CONFIGS="$CONFIGS $OPTARG";; # 累加 Config
+		c ) CONFIGS="${CONFIGS:+$CONFIGS }$OPTARG";;
 		C ) COMPRESS=$OPTARG;;
 		D ) DEVICE=$OPTARG;;
-		d ) DTBS="$DTBS $OPTARG";;     # 累加 DTB
+		d ) [ -z "$OPTARG" ] || DTBS="${DTBS:+$DTBS }$OPTARG";;
 		e ) ENTRY_ADDR=$OPTARG;;
 		f ) COMPATIBLE=$OPTARG;;
 		i ) INITRD=$OPTARG;;
 		k ) KERNEL=$OPTARG;;
 		l ) REFERENCE_CHAR=$OPTARG;;
+		m ) MULTI_DTB="$MULTI_DTB ${OPTARG}";;
 		n ) FDTNUM=$OPTARG;;
 		o ) OUTPUT=$OPTARG;;
 		O ) DTOVERLAY="$DTOVERLAY ${OPTARG}";;
@@ -83,6 +85,11 @@ if [ -z "${ARCH}" ] || [ -z "${COMPRESS}" ] || [ -z "${LOAD_ADDR}" ] || \
 	[ -z "${ENTRY_ADDR}" ] || [ -z "${VERSION}" ] || [ -z "${KERNEL}" ] || \
 	[ -z "${OUTPUT}" ] || [ -z "${CONFIGS}" ]; then
 	usage
+fi
+
+if [ -n "${DTBS}" ] && [ -n "${MULTI_DTB}" ]; then
+	echo "Either -d or -m can be passed, but not both"
+	exit 1
 fi
 
 if [ -n "${ROOTFS}" ] && [ ! -f "${ROOTFS}".pagesync ]; then
@@ -141,81 +148,6 @@ if [ -n "${ROOTFS}" ]; then
 	LOADABLES="${LOADABLES:+$LOADABLES, }\"rootfs${REFERENCE_CHAR}${ROOTFSNUM}\""
 fi
 
-# ===================================================================
-# 核心修改点：动态处理多个 DTB 和 Config
-# ===================================================================
-FDT_NODES=""
-MAIN_CONFIGS=""
-
-# 提取第一个 config 作为 default 启动项
-for c in $CONFIGS; do
-	DEFAULT_CONFIG="$c"
-	break
-done
-[ -z "$DEFAULT_CONFIG" ] && DEFAULT_CONFIG="config-1"
-
-# 使用 shell 参数机制来迭代读取 CONFIGS
-set -- $CONFIGS
-CURRENT_FDTNUM=$FDTNUM
-
-if [ -n "${DTBS}" ]; then
-	for dtb in $DTBS; do
-		descname="${dtb##*/}"
-		descname="${descname#image-}"
-		descname="${descname%.dtb}"
-		# 一一映射：取出当前循环对应的 config 名字
-		cfg=$1
-		if [ -z "$cfg" ]; then
-			cfg="config-${CURRENT_FDTNUM}"
-		else
-			shift # 移到下一个 config
-		fi
-
-		# 拼接 DTB 节点
-		FDT_NODES="${FDT_NODES}
-		fdt${REFERENCE_CHAR}${CURRENT_FDTNUM} {
-			description = \"${ARCH_UPPER} OpenWrt ${DEVICE}(${descname}) device tree blob\";
-			${COMPATIBLE_PROP}
-			data = /incbin/(\"${dtb}\");
-			type = \"flat_dt\";
-			${DTADDR:+load = <${DTADDR}>;}
-			arch = \"${ARCH}\";
-			compression = \"none\";
-			hash${REFERENCE_CHAR}1 {
-				algo = \"crc32\";
-			};
-			hash${REFERENCE_CHAR}2 {
-				algo = \"${HASH}\";
-			};
-		};"
-
-		FDT_PROP="fdt = \"fdt${REFERENCE_CHAR}${CURRENT_FDTNUM}\";"
-
-		# 拼接对应的 Config 节点
-		MAIN_CONFIGS="${MAIN_CONFIGS}
-		${cfg} {
-			description = \"OpenWrt ${DEVICE}(${descname})\";
-			kernel = \"kernel${REFERENCE_CHAR}1\";
-			${FDT_PROP}
-			${LOADABLES:+loadables = ${LOADABLES};}
-			${COMPATIBLE_PROP}
-			${INITRD_PROP}
-		};"
-
-		CURRENT_FDTNUM=$((CURRENT_FDTNUM + 1))
-	done
-else
-	# 如果没有传入 DTB (-d)，仍然需要生成只有 kernel 的 config
-	MAIN_CONFIGS="
-		${DEFAULT_CONFIG} {
-			description = \"OpenWrt ${DEVICE}\";
-			kernel = \"kernel${REFERENCE_CHAR}1\";
-			${LOADABLES:+loadables = ${LOADABLES};}
-			${COMPATIBLE_PROP}
-			${INITRD_PROP}
-		};"
-fi
-
 # add DT overlay blobs
 FDTOVERLAY_NODE=""
 OVCONFIGS=""
@@ -252,6 +184,78 @@ OVCONFIGS=""
 	"
 done
 
+# -m lets U-Boot select by compatible. With -d, pair the DTBs with
+# the supplied -c names in order and boot the first one by default.
+set -f
+# shellcheck disable=SC2086
+set -- $CONFIGS
+FDT_NODE=
+CONFIGURATIONS_NODE=
+if [ -z "$MULTI_DTB" ]; then
+	CONFIGURATIONS_NODE="
+		default = \"$1\";"
+fi
+
+if [ -z "$MULTI_DTB$DTBS" ]; then
+	CONFIGURATIONS_NODE="$CONFIGURATIONS_NODE
+		$1 {
+			description = \"OpenWrt ${DEVICE}\";
+			kernel = \"kernel${REFERENCE_CHAR}1\";
+			${LOADABLES:+loadables = ${LOADABLES};}
+			${COMPATIBLE_PROP}
+			${INITRD_PROP}
+		};"
+fi
+
+for dtb in ${MULTI_DTB:-$DTBS}; do
+	if [ -n "$MULTI_DTB" ]; then
+		name=${dtb%%:*}
+		dtb=${dtb##*:}
+		unit=$name
+		cfg="config${REFERENCE_CHAR}${name}"
+		device_compat=
+		match_compat="compatible = \"${name}\";"
+	else
+		name=${dtb##*/}
+		name=${name#image-}
+		name="${DEVICE}(${name%.dtb})"
+		unit=$FDTNUM
+		cfg=${1:-config-$FDTNUM}
+		[ "$#" -eq 0 ] || shift
+		FDTNUM=$((FDTNUM + 1))
+		device_compat=$COMPATIBLE_PROP
+		match_compat=
+	fi
+
+	FDT_NODE="$FDT_NODE
+		fdt${REFERENCE_CHAR}${unit} {
+			description = \"${ARCH_UPPER} OpenWrt ${name} device tree blob\";
+			${device_compat}
+			data = /incbin/(\"${dtb}\");
+			type = \"flat_dt\";
+			${DTADDR:+load = <${DTADDR}>;}
+			arch = \"${ARCH}\";
+			compression = \"none\";
+			hash${REFERENCE_CHAR}1 {
+				algo = \"crc32\";
+			};
+			hash${REFERENCE_CHAR}2 {
+				algo = \"${HASH}\";
+			};
+		};"
+
+	CONFIGURATIONS_NODE="$CONFIGURATIONS_NODE
+		${cfg} {
+			description = \"OpenWrt ${name}\";
+			${match_compat}
+			kernel = \"kernel${REFERENCE_CHAR}1\";
+			fdt = \"fdt${REFERENCE_CHAR}${unit}\";
+			${LOADABLES:+loadables = ${LOADABLES};}
+			${device_compat}
+			${INITRD_PROP}
+		};"
+done
+
 # Create a default, fully populated DTS file
 DATA="/dts-v1/;
 
@@ -277,14 +281,13 @@ DATA="/dts-v1/;
 			};
 		};
 ${INITRD_NODE}
-${FDT_NODES}
+${FDT_NODE}
 ${FDTOVERLAY_NODE}
 ${ROOTFS_NODE}
 	};
 
 	configurations {
-		default = \"${DEFAULT_CONFIG}\";
-${MAIN_CONFIGS}
+${CONFIGURATIONS_NODE}
 ${OVCONFIGS}
 	};
 };"
