@@ -218,6 +218,9 @@
 };
 
 &mdio_0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
 	/* Airoha EN8811 2.5Gbps phy */
 	en8811: ethernet-phy@f {
 		compatible = "ethernet-phy-id03a2.a411";

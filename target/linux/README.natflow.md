@@ -1,6 +1,8 @@
 # 硬件转发与 natflow 后端
 
-本表描述当前 X-Wrt 驱动允许安装的流。MediaTek、ramips、Airoha 使用 Linux 6.18 的 netdevice 回调，ZX279133 使用 Linux 7.3 的 NPPT 异步接口。前端使用 feeds/x 固定的 natflow `20261227`，无线驱动使用 mt76 `20261217`。[natflow 源码](https://github.com/ptpt52/natflow/tree/20261227) · [mt76 源码](https://github.com/ptpt52/mt76/tree/20261217)
+本表描述当前 X-Wrt 驱动允许安装的流。MediaTek、ramips、Airoha 使用 Linux 6.18 的 netdevice 回调，ZX279133 使用 Linux 7.3 的 NPPT 异步接口。无线驱动使用 [mt76 `20261217`](https://github.com/ptpt52/mt76/tree/20261217)。
+
+本文的 natflow 源码链接指向 [`20261227`](https://github.com/ptpt52/natflow/tree/20261227)。实际构建版本以本地 `feeds/x/natflow/Makefile` 中的 `PKG_VERSION` 为准。Qualcomm PPE 和 ZTE NPPT 的回归测试已覆盖 natflow `20261227` 和 `20270101`。
 
 | 目标与芯片 | 数据面 | 有线与无线的边界 | 建流与统计 |
 | --- | --- | --- | --- |

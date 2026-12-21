@@ -42,6 +42,7 @@ free = "\n".join(function(core, signature) for signature in (
     "void ppe_flow_free(struct qca_ppe_priv *priv,",
 ))
 common = "\n".join(function(core, signature) for signature in (
+    "int ppe_flow_src_if(struct qca_ppe_priv *priv,",
     "static void ppe_flow_drop(struct qca_ppe_priv *priv,",
     "static void ppe_flow_purge_ingress(struct qca_ppe_priv *priv,",
     "int ppe_flow_path_get(struct qca_ppe_priv *priv,",

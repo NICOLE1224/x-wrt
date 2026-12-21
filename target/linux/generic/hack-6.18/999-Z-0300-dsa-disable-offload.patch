@@ -6,6 +6,7 @@ parameter enable normal DSA offload on existing and future bridges.
 Replay switchdev state under RTNL without unlinking bridge ports. Undo
 successful joins if a later port fails to join. Transfer existing VLAN
 filters between the software bridge and switchdev to preserve PVIDs.
+Leave standalone VLAN RX filtering available even in software mode.
 Drain asynchronous FDB work and defer freeing the bridge while
 taggers can still be using the old forwarding state.
 
@@ -315,19 +316,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  bool dsa_schedule_work(struct work_struct *work);
 --- a/net/dsa/port.c
 +++ b/net/dsa/port.c
-@@ -32,6 +32,11 @@
-  */
- static int dsa_port_notify(const struct dsa_port *dp, unsigned long e, void *v)
- {
-+	if ((e == DSA_NOTIFIER_VLAN_ADD || e == DSA_NOTIFIER_VLAN_DEL ||
-+	     e == DSA_NOTIFIER_HOST_VLAN_ADD || e == DSA_NOTIFIER_HOST_VLAN_DEL) &&
-+	    !dsa_bridge_offload)
-+		return -EOPNOTSUPP;
-+
- 	return dsa_tree_notify(dp->ds->dst, e, v);
- }
- 
-@@ -318,11 +323,16 @@ static void dsa_port_reset_vlan_filterin
+@@ -318,11 +318,16 @@ static void dsa_port_reset_vlan_filterin
  	}
  }
  
@@ -345,7 +334,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	struct net_device *brport_dev = dsa_port_to_bridge_port(dp);
  	int flag, err;
  
-@@ -334,6 +344,14 @@ static int dsa_port_inherit_brport_flags
+@@ -334,6 +339,14 @@ static int dsa_port_inherit_brport_flags
  		if (br_port_flag_is_set(brport_dev, BIT(flag)))
  			flags.val = BIT(flag);
  
@@ -360,7 +349,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  		err = dsa_port_bridge_flags(dp, flags, extack);
  		if (err && err != -EOPNOTSUPP)
  			return err;
-@@ -346,7 +364,8 @@ static void dsa_port_clear_brport_flags(
+@@ -346,7 +359,8 @@ static void dsa_port_clear_brport_flags(
  {
  	const unsigned long val = BR_FLOOD | BR_MCAST_FLOOD | BR_BCAST_FLOOD;
  	const unsigned long mask = BR_LEARNING | BR_FLOOD | BR_MCAST_FLOOD |
@@ -370,7 +359,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	int flag, err;
  
  	for_each_set_bit(flag, &mask, 32) {
-@@ -355,6 +374,10 @@ static void dsa_port_clear_brport_flags(
+@@ -355,6 +369,10 @@ static void dsa_port_clear_brport_flags(
  		flags.mask = BIT(flag);
  		flags.val = val & BIT(flag);
  
@@ -381,7 +370,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  		err = dsa_port_bridge_flags(dp, flags, NULL);
  		if (err && err != -EOPNOTSUPP)
  			dev_err(dp->ds->dev,
-@@ -405,10 +428,9 @@ static void dsa_port_switchdev_unsync_at
+@@ -405,10 +423,9 @@ static void dsa_port_switchdev_unsync_at
  	 */
  	dsa_port_clear_brport_flags(dp);
  
@@ -395,7 +384,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  
  	dsa_port_reset_vlan_filtering(dp, bridge);
  
-@@ -427,7 +449,7 @@ static int dsa_port_bridge_create(struct
+@@ -427,7 +444,7 @@ static int dsa_port_bridge_create(struct
  	bridge = dsa_tree_bridge_find(ds->dst, br);
  	if (bridge) {
  		refcount_inc(&bridge->refcount);
@@ -404,7 +393,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  		return 0;
  	}
  
-@@ -447,7 +469,7 @@ static int dsa_port_bridge_create(struct
+@@ -447,7 +464,7 @@ static int dsa_port_bridge_create(struct
  		return -EOPNOTSUPP;
  	}
  
@@ -413,7 +402,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  
  	return 0;
  }
-@@ -471,7 +493,7 @@ static void dsa_port_bridge_destroy(stru
+@@ -471,7 +488,7 @@ static void dsa_port_bridge_destroy(stru
  	if (bridge->num)
  		dsa_bridge_num_put(br, bridge->num);
  
@@ -422,7 +411,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  }
  
  static bool dsa_port_supports_mst(struct dsa_port *dp)
-@@ -495,6 +517,10 @@ int dsa_port_bridge_join(struct dsa_port
+@@ -495,6 +512,10 @@ int dsa_port_bridge_join(struct dsa_port
  	struct net_device *brport_dev;
  	int err;
  
@@ -433,7 +422,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	if (br_mst_enabled(br) && !dsa_port_supports_mst(dp))
  		return -EOPNOTSUPP;
  
-@@ -534,8 +560,7 @@ out_rollback_unoffload:
+@@ -534,8 +555,7 @@ out_rollback_unoffload:
  					&dsa_user_switchdev_blocking_notifier);
  	dsa_flush_workqueue();
  out_rollback_unbridge:
@@ -443,7 +432,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
  	return err;
  out_rollback:
  	dsa_port_bridge_destroy(dp, br);
-@@ -804,7 +829,7 @@ int dsa_port_vlan_filtering(struct dsa_p
+@@ -804,7 +824,7 @@ int dsa_port_vlan_filtering(struct dsa_p
  	bool apply;
  	int err;
  

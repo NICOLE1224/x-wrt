@@ -99,7 +99,7 @@ Signed-off-by: Chen Minqiang <ptpt52@gmail.com>
 -		u32 hash, reason;
  		int mac = 0;
  
- 		ring = mtk_get_rx_ring(eth);
+ 		/* The release paths below hand the descriptor back with the
 @@ -2572,18 +2593,8 @@ static int mtk_poll_rx(struct napi_struc
  		bytes += skb->len;
  

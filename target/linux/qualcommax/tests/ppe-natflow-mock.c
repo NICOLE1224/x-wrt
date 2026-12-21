@@ -193,7 +193,7 @@ static void dev_hold(struct net_device *d) { d->refs++; }
 static void dev_put(struct net_device *d) { assert(--d->refs >= 1); }
 static bool is_valid_ether_addr(const u8 *p) { return !(p[0] & 1) && memcmp(p, "\0\0\0\0\0\0", 6); }
 struct ppe_data { u32 num_flow_entries; };
-struct ppe_uplink { int ref, port, vid, vsi; };
+struct ppe_uplink { int ref, port, vid, l3_if; };
 enum { PPE_REJECT_HOST_QDISC };
 struct qca_ppe_priv {
 	struct dsa_switch ds;
@@ -230,7 +230,7 @@ static bool ppe_port_host_qdisc(struct qca_ppe_priv *priv, int port)
 	lockdep_assert_held(&priv->flow_lock);
 	return priv->host_qdisc[port];
 }
-static int ppe_flow_ingress_vsi(struct qca_ppe_priv *p, int port, u16 vid)
+static int ppe_flow_ingress_l3_if(struct qca_ppe_priv *p, int port, u16 vid)
 { return vid ? (vid == 100 ? 10 : -EOPNOTSUPP) : (p->pvid_vsi[port] ?: p->port_vsi[port]); }
 static int ppe_uplink_find(struct qca_ppe_priv *p, int port, u16 vid)
 {
@@ -238,8 +238,6 @@ static int ppe_uplink_find(struct qca_ppe_priv *p, int port, u16 vid)
 		if (p->uplink[i].ref && p->uplink[i].port == port && p->uplink[i].vid == vid) return i;
 	return -ENOENT;
 }
-static int ppe_flow_src_if(struct qca_ppe_priv *p, int port, u16 vid)
-{ int up = ppe_uplink_find(p, port, vid); return up >= 0 ? p->uplink[up].vsi : ppe_flow_ingress_vsi(p, port, vid); }
 static int path_calls, fail_path, fail_session;
 static int ppe_uplink_get(struct qca_ppe_priv *p, int port, u16 vid, const u8 *mac, u32 mtu)
 {
@@ -247,7 +245,9 @@ static int ppe_uplink_get(struct qca_ppe_priv *p, int port, u16 vid, const u8 *m
 	int up = ppe_uplink_find(p, port, vid);
 	if (up >= 0) { p->uplink[up].ref++; return up; }
 	for (int i = 0; i < 16; i++) if (!p->uplink[i].ref) {
-		p->uplink[i] = (struct ppe_uplink){ 1, port, vid, 16 + i }; return i;
+		p->uplink[i] = (struct ppe_uplink){ 1, port, vid,
+			vid ? 16 + i : ppe_flow_ingress_l3_if(p, port, 0) };
+		return i;
 	}
 	return -ENOSPC;
 }
@@ -299,7 +299,7 @@ static struct ppe_flow_entry *ppe_flow_create(struct qca_ppe_priv *p,
 	encoded[(create_calls - 1) % 4] = *data;
 	struct ppe_flow_entry *e = calloc(1, sizeof(*e));
 	e->uplink = e->session = -1;
-	e->in_uplink = ppe_uplink_find(p, port, data->ivid);
+	e->in_uplink = data->ivid ? ppe_uplink_find(p, port, data->ivid) : -ENOENT;
 	if (e->in_uplink >= 0) p->uplink[e->in_uplink].ref++;
 	e->src_if = ppe_flow_src_if(p, port, data->ivid); e->age = PPE_FLOW_AGE_MAX;
 	e->iport = port; e->ivid = data->ivid;
@@ -353,6 +353,7 @@ typedef struct {
 	u16 magic; unsigned long jiffies;
 } natflow_fastnat_node_t;
 static natflow_fastnat_node_t nodes[16], *natflow_fast_nat_table = nodes;
+static bool natflow_async_flushing;
 static int disabled, hwnat = 1, natflow_path_magic = 7;
 static u32 natflow_hash_v4(__be32 s, __be32 d, __be16 sp, __be16 dp)
 { return ntohl(s) & 14; }
@@ -419,6 +420,7 @@ static void setup(void)
 	lan = (struct net_device){ .dp = { &priv.ds, 1 }, .refs = 1, .type = ARPHRD_ETHER, .mtu = 1500, .running = true, .carrier = true };
 	wan = lan; wan.dp.index = 2;
 	create_calls = fail_create = 0; jiffies = HZ; disabled = 0; hwnat = 1;
+	natflow_async_flushing = false;
 	path_calls = fail_path = fail_session = 0; memset(sessions, 0, sizeof(sessions));
 	natflow_path_magic = 7; memset(nodes, 0, sizeof(nodes));
 	assert(!natflow_async_init());
@@ -647,7 +649,7 @@ int main(void)
 	assert(encoded[0].eth.h_proto == htons(ETH_P_IP)); finish(&ct);
 
 	/* Incoming DNAT: the first installed direction already enters PPPoE.
-	 * Both uplinks must exist before it is assigned an ingress VSI.
+	 * Untagged PPPoE shares the WAN port's ingress L3 interface.
 	 */
 	setup(); ct = connection();
 	struct nf_conntrack_tuple tuple = ct.tuplehash[0].tuple;
@@ -657,7 +659,7 @@ int main(void)
 	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	pair = list_first_entry_or_null(&priv.natflow->pairs, struct ppe_natflow_pair, list);
 	assert(pair && !pair->invalid && pair->entry[0] && pair->entry[1]);
-	assert(pair->entry[0]->src_if >= 16 && !priv.flow_stale);
+	assert(pair->entry[0]->src_if == priv.pvid_vsi[wan.dp.index] && !priv.flow_stale);
 	assert(encoded[0].v4_dst_new == htonl(2)); finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13); ct.nf.rroute[0].mtu = 1452;

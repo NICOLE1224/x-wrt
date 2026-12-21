@@ -5,7 +5,7 @@ Signed-off-by: Felix Fietkau <nbd@nbd.name>
 ---
 --- a/db.txt
 +++ b/db.txt
-@@ -21,11 +21,11 @@ country 00:
+@@ -21,10 +21,10 @@ country 00:
  	# Channel 36 - 48
 -	(5170 - 5250 @ 80), (20), NO-IR, AUTO-BW
 +	(5170 - 5250 @ 80), (20), AUTO-BW

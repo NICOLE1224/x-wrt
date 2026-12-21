@@ -170,20 +170,24 @@ static void an8855_port_fast_age(struct dsa_switch *ds, int port)
 	struct an8855_priv *priv = ds->priv;
 	int ret;
 
-	/* Set to clean Dynamic entry */
+	mutex_lock(&priv->reg_mutex);
+
+	/* Match only dynamic entries on this port. */
 	ret = regmap_write(priv->regmap, AN8855_ATA2, AN8855_ATA2_TYPE);
 	if (ret)
-		return;
+		goto out;
 
-	/* Set Port */
 	ret = regmap_write(priv->regmap, AN8855_ATWD2,
 			   FIELD_PREP(AN8855_ATWD2_PORT, BIT(port)));
 	if (ret)
-		return;
+		goto out;
 
-	/* Flush Dynamic entry at port */
-	an8855_fdb_cmd(priv, AN8855_ATC_MAT(AND8855_FDB_MAT_MAC_TYPE_PORT) |
-		       AN8855_FDB_FLUSH, NULL);
+	ret = an8855_fdb_cmd(priv, AN8855_ATC_MAT(AND8855_FDB_MAT_MAC_TYPE_PORT) |
+			     AN8855_FDB_FLUSH, NULL);
+out:
+	mutex_unlock(&priv->reg_mutex);
+	if (ret)
+		dev_err(priv->dev, "fast age failed on port %d: %d\n", port, ret);
 }
 
 static int an8855_update_port_member(struct dsa_switch *ds, int port,
@@ -206,28 +210,27 @@ static int an8855_update_port_member(struct dsa_switch *ds, int port,
 			continue;
 
 		other_isolated = !!(priv->port_isolated_map & BIT(dp->index));
-		port_mask |= BIT(dp->index);
-		/* Add/remove this port to the portvlan mask of the other
-		 * ports in the bridge
-		 */
-		if (join && !(isolated && other_isolated))
+
+		/* Apply the same isolation rule in both directions. */
+		if (join && !(isolated && other_isolated)) {
+			port_mask |= BIT(dp->index);
 			ret = regmap_set_bits(priv->regmap,
 					      AN8855_PORTMATRIX_P(dp->index),
 					      FIELD_PREP(AN8855_USER_PORTMATRIX,
 							 BIT(port)));
-		else
+		} else {
 			ret = regmap_clear_bits(priv->regmap,
 						AN8855_PORTMATRIX_P(dp->index),
 						FIELD_PREP(AN8855_USER_PORTMATRIX,
 							   BIT(port)));
+		}
 		if (ret)
 			return ret;
 	}
 
-	/* Add/remove all other ports to this port's portvlan mask */
+	/* On leave the user mask is empty. Preserve the CPU port. */
 	return regmap_update_bits(priv->regmap, AN8855_PORTMATRIX_P(port),
-				  AN8855_USER_PORTMATRIX,
-				  join ? port_mask : 0);
+				  AN8855_USER_PORTMATRIX, port_mask);
 }
 
 static int an8855_port_pre_bridge_flags(struct dsa_switch *ds, int port,

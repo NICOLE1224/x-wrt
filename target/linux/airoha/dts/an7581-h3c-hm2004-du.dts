@@ -512,6 +512,8 @@
 
 	pcie@0,0 {
 		reg = <0x0000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
 
 		wifi@0,0 {
 			compatible = "mediatek,mt76";
@@ -528,15 +530,20 @@
 
 	pcie@0,0 {
 		reg = <0x0000 0 0 0 0>;
+		#address-cells = <3>;
+		#size-cells = <2>;
 
 		wifi@0,0 {
 			compatible = "mediatek,mt76";
 			reg = <0x0000 0 0 0 0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			nvmem-cells = <&wifi_eeprom>;
 			nvmem-cell-names = "eeprom";
 			mediatek,eeprom-merge-otp;
 			airoha,npu = <&npu>;
 			airoha,eth = <&eth>;
+
 			band@0 {
 				reg = <0>;
 				nvmem-cells = <&mac_24g>;
