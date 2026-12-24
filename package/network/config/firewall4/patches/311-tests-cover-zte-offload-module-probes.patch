@@ -39,7 +39,7 @@ index 9d0dc05..426ebeb 100644
  [call] fs.opendir path </sys/class/net/br-lan>
  [call] fs.opendir path </sys/class/net/eth0>
 diff --git a/tests/01_configuration/08_flow_offloading_zone_devices b/tests/01_configuration/08_flow_offloading_zone_devices
-index 0240054..6e071a5 100644
+index 484ff1e..b5a3848 100644
 --- a/tests/01_configuration/08_flow_offloading_zone_devices
 +++ b/tests/01_configuration/08_flow_offloading_zone_devices
 @@ -280,6 +280,8 @@ table inet fw4 {
@@ -49,8 +49,8 @@ index 0240054..6e071a5 100644
 +[call] fs.stat path </sys/module/fnoffload>
 +[call] fs.stat path </sys/module/natflow>
  [call] ctx.call object <network.device> method <status> args <null>
+ [call] ctx.call object <network.wireless> method <status> args <null>
  [call] fs.opendir path </sys/class/net/br-lan>
- [call] fs.opendir path </sys/class/net/eth0>
 diff --git a/tests/01_configuration/11_flow_offloading_encaps b/tests/01_configuration/11_flow_offloading_encaps
 index 0eb646e..5d53a07 100644
 --- a/tests/01_configuration/11_flow_offloading_encaps
@@ -114,10 +114,10 @@ index 0000000..3ebebd1
 +[ false, false ]
 +-- End --
 diff --git a/tests/lib/mocklib/fs.uc b/tests/lib/mocklib/fs.uc
-index 6482e6a..81d8978 100644
+index d723d09..0c50068 100644
 --- a/tests/lib/mocklib/fs.uc
 +++ b/tests/lib/mocklib/fs.uc
-@@ -12,7 +12,9 @@ return {
+@@ -22,7 +22,9 @@ return {
  		let file = sprintf("fs/stat~%s.json", replace(path, /[^A-Za-z0-9_-]+/g, '_')),
  		    mock = mocklib.read_json_file(file);
  

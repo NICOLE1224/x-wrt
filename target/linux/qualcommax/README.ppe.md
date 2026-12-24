@@ -43,8 +43,9 @@ Both ingress classifications and PPPoE sessions are prepared before either
 rule is installed, including when the original direction arrives through
 PPPoE. Seed references remain until both rules are removed, so a failure or
 control-plane purge cannot free a path still used by its reverse direction.
-The egress limit is the smaller of the physical frame limit and the learned IP
-MTU plus the headers the PPE adds. Session IDs, peers, VLANs, devices and MTUs
+The PPE compares the IP packet length against the smaller of the path MTU and
+the port MTU, with the latter reduced by the PPPoE header if the PPE pushes it.
+Ethernet and VLAN headers do not count. Session IDs, peers, VLANs, devices and MTUs
 are rechecked in client callbacks. PPP/VLAN device events conservatively remove
 all installed natflow pairs immediately; queued requests are revalidated by
 the worker. Link up/change also invalidates the client's learned generation.

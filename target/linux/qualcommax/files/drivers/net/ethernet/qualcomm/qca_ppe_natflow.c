@@ -242,6 +242,10 @@ static int ppe_natflow_install(struct ppe_natflow *nf,
 		return ret;
 	mutex_lock(&priv->flow_lock);
 	mutex_lock(&priv->vlan_lock);
+	if (READ_ONCE(priv->ft_stopped)) {
+		ret = -ESHUTDOWN;
+		goto unlock;
+	}
 	/* Both paths must classify before any rule acquires an ingress VSI.
 	 * The seed references also outlive both entries during rollback.
 	 */
@@ -423,7 +427,7 @@ static int ppe_natflow_submit(const struct qca_ppe_natflow_request *req,
 		if (&nf->priv->ds != dp[0]->ds)
 			continue;
 		spin_lock_bh(&nf->lock);
-		if (nf->stopping)
+		if (nf->stopping || READ_ONCE(nf->priv->ft_stopped))
 			ret = -ESHUTDOWN;
 		else if (nf->ft_blocks)
 			ret = -EBUSY;

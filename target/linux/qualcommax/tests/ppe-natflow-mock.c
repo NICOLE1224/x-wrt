@@ -36,6 +36,8 @@ typedef uint64_t u64;
 #define FLOW_DISSECTOR_KEY_IPV4_ADDRS 1
 #define PPE_FLOW_AGE_MAX 3
 #define EXPORT_SYMBOL_GPL(name)
+#define CONFIG_NF_CONNTRACK 1
+#define IS_ENABLED(option) (option)
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x, v) ((x) = (v))
 #define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
@@ -82,6 +84,7 @@ static void list_move_tail(struct list_head *n, struct list_head *h)
 	     tmp = list_entry(p->m.next, __typeof__(*p), m); &p->m != (h); \
 	     p = tmp, tmp = list_entry(tmp->m.next, __typeof__(*tmp), m))
 struct mutex { int held; };
+static struct mutex ppe_block_lock;
 #define DEFINE_MUTEX(name) struct mutex name
 #define DEFINE_SPINLOCK(name) int name
 #define spinlock_t int
@@ -198,6 +201,7 @@ enum { PPE_REJECT_HOST_QDISC };
 struct qca_ppe_priv {
 	struct dsa_switch ds;
 	struct ppe_natflow *natflow;
+	bool ft_stopped;
 	struct mutex flow_lock, vlan_lock;
 	struct list_head flow_list;
 	int flow_table;
@@ -600,10 +604,33 @@ int main(void)
 	jiffies += HZ; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);
 
-	setup(); ct = connection(); assert(!ppe_natflow_ft_get(&priv));
+	/* Multiple bound ports share one exclusion. Detaching before the
+	 * last callback release and then reattaching must balance it once.
+	 */
+	struct ppe_flow_block fb = {};
+	setup(); ct = connection();
+	mutex_lock(&ppe_block_lock);
+	assert(!ppe_flow_block_attach(&fb, &priv));
+	assert(!ppe_flow_block_attach(&fb, &priv));
+	assert(priv.natflow->ft_blocks == 1);
 	natflow_async_try(&ct, &ct.nf);
 	assert(!priv.natflow->count && ct.ct_general == 1);
-	ppe_natflow_ft_put(&priv); finish(&ct);
+	ppe_flow_block_detach(&fb);
+	ppe_flow_block_detach(&fb);
+	assert(!fb.priv && !priv.natflow->ft_blocks);
+	assert(!ppe_flow_block_attach(&fb, &priv));
+	assert(priv.natflow->ft_blocks == 1);
+	ppe_flow_block_detach(&fb);
+	other = (struct events){};
+	assert(!qca_ppe_natflow_submit(&req));
+	assert(ppe_flow_block_attach(&fb, &priv) == -EBUSY && !fb.priv);
+	mutex_unlock(&ppe_block_lock);
+	priv.ft_stopped = true;
+	run_ready(priv.natflow->wq);
+	assert(!hardware_entries && !priv.natflow->count);
+	assert(other.released == 1 && other.error == -ESHUTDOWN);
+	assert(qca_ppe_natflow_submit(&req) == -ESHUTDOWN);
+	assert(!priv.natflow->count); finish(&ct);
 
 	setup(); ct = connection(); priv.natflow->stopping = true;
 	assert(ppe_natflow_ft_get(&priv) == -ESHUTDOWN);
@@ -640,12 +667,14 @@ int main(void)
 	assert(hardware_entries == 2 && !priv.flow_stale);
 	assert(encoded[0].vlan_valid && encoded[0].vlan_id == 20 && encoded[0].ivid == 30);
 	assert(encoded[1].vlan_valid && encoded[1].vlan_id == 30 && encoded[1].ivid == 20);
-	assert(ppe_flow_egress_mtu(&encoded[0], 1500) == 1518); finish(&ct);
+	assert(ppe_flow_egress_mtu(&encoded[0], 1500, true) == 1500);
+	assert(ppe_flow_egress_mtu(&(struct ppe_flow_data){}, 1500, true) == 1500);
+	finish(&ct);
 
 	setup(); ct = connection(); encapsulate(&ct, 0, 0, 13);
 	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(hardware_entries == 2 && encoded[0].pppoe_valid && encoded[0].pppoe_sid == 13);
-	assert(!encoded[1].pppoe_valid && ppe_flow_egress_mtu(&encoded[0], 1500) == 1514);
+	assert(!encoded[1].pppoe_valid && ppe_flow_egress_mtu(&encoded[0], 1500, true) == 1492);
 	assert(encoded[0].eth.h_proto == htons(ETH_P_IP)); finish(&ct);
 
 	/* Incoming DNAT: the first installed direction already enters PPPoE.
@@ -665,8 +694,9 @@ int main(void)
 	setup(); ct = connection(); encapsulate(&ct, 0, 7, 13); ct.nf.rroute[0].mtu = 1452;
 	natflow_async_try(&ct, &ct.nf); run_ready(priv.natflow->wq);
 	assert(hardware_entries == 2 && encoded[0].pppoe_valid && encoded[0].vlan_id == 7);
-	assert(encoded[1].ivid == 7 && ppe_flow_egress_mtu(&encoded[0], 1500) == 1478);
-	assert(ppe_flow_egress_mtu(&encoded[0], 1400) == 1418);
+	assert(encoded[1].ivid == 7 && ppe_flow_egress_mtu(&encoded[0], 1500, true) == 1452);
+	assert(ppe_flow_egress_mtu(&encoded[0], 1400, true) == 1392);
+	assert(ppe_flow_egress_mtu(&encoded[0], 1400, false) == 1400);
 	/* A session change must invalidate an old ticket even without slot reuse. */
 	encapsulate(&ct, 0, 7, 14); jiffies += HZ; run_ready(priv.natflow->wq);
 	assert(!hardware_entries && ct.ct_general == 1); finish(&ct);

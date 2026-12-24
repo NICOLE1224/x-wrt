@@ -1,28 +1,33 @@
-Subject: [PATCH] fs: handle unsupported fchmodat nofollow on directories
+Subject: [PATCH] fs: handle unsupported fchmodat nofollow on directories and files
 
 On older glibc, fchmodat with AT_SYMLINK_NOFOLLOW fails with EOPNOTSUPP
-even on real directories. This breaks rootfs installation when packages
-share directories. Fall back to fchmod on a directory opened with
-O_NOFOLLOW so a symlink cannot redirect the permission change.
+even for directories and regular files. This breaks shared directory
+updates and restoring setuid or setgid bits after chown. Open the object
+with O_NOFOLLOW and check its type before applying fchmod.
 
 --- a/libapk/fs_fsys.c
 +++ b/libapk/fs_fsys.c
-@@ -473,13 +473,29 @@
+@@ -473,13 +473,34 @@
  	}
  }
  
 +static int fsys_chmod_nofollow(int atfd, const char *pathname, mode_t mode)
 +{
-+	int fd, ret;
++	mode_t perm = mode & 07777;
++	int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
++	struct stat st;
++	int fd, ret = -1;
 +
-+	if (fchmodat(atfd, pathname, mode, AT_SYMLINK_NOFOLLOW) == 0) return 0;
++	if (fchmodat(atfd, pathname, perm, AT_SYMLINK_NOFOLLOW) == 0) return 0;
 +	if (errno != EOPNOTSUPP) return -1;
 +
-+	/* Older glibc rejects AT_SYMLINK_NOFOLLOW even for directories.
-+	 * Pin the directory before changing its mode, never follow a link. */
-+	fd = openat(atfd, pathname, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++	/* Directory ACLs may lack file type bits. Only relax O_DIRECTORY
++	 * for regular files, and avoid blocking if a FIFO was substituted. */
++	flags |= S_ISREG(mode) ? O_NONBLOCK | O_NOCTTY : O_DIRECTORY;
++	fd = openat(atfd, pathname, flags);
 +	if (fd < 0) return -1;
-+	ret = fchmod(fd, mode);
++	if (!S_ISREG(mode) || (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)))
++		ret = fchmod(fd, perm);
 +	close(fd);
 +	return ret;
 +}
@@ -34,7 +39,7 @@ O_NOFOLLOW so a symlink cannot redirect the permission change.
  	if (extract_flags & APK_FSEXTRACTF_NO_CHOWN) return 0;
  	if (fchownat(atfd, pathname, uid, gid, AT_SYMLINK_NOFOLLOW) < 0) ret |= APK_EXTRACTW_OWNER;
 -	if ((reset_mode || (mode & 07000) != 0) && fchmodat(atfd, pathname, mode & 07777, AT_SYMLINK_NOFOLLOW) < 0) ret |= APK_EXTRACTW_PERMISSION;
-+	if ((reset_mode || (mode & 07000) != 0) && fsys_chmod_nofollow(atfd, pathname, mode & 07777) < 0) ret |= APK_EXTRACTW_PERMISSION;
++	if ((reset_mode || (mode & 07000) != 0) && fsys_chmod_nofollow(atfd, pathname, mode) < 0) ret |= APK_EXTRACTW_PERMISSION;
  	return ret;
  }
  

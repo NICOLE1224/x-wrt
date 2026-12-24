@@ -37,6 +37,11 @@ data = data_header[data_header.index("struct ppe_flow_data {"):
                    data_header.index("struct ppe_flow_entry {")]
 backend = no_includes((driver / "qca_ppe_natflow.c").read_text())
 core = (driver / "qca_ppe_flow_offload.c").read_text()
+blocks = function(core, "struct ppe_flow_block {") + ";\n"
+blocks += "\n".join(function(core, signature) for signature in (
+    "static int ppe_flow_block_attach(struct ppe_flow_block *fb,",
+    "static void ppe_flow_block_detach(struct ppe_flow_block *fb)",
+))
 free = "\n".join(function(core, signature) for signature in (
     "static void ppe_flow_entry_free_rcu(struct rcu_head *head)",
     "void ppe_flow_free(struct qca_ppe_priv *priv,",
@@ -57,7 +62,7 @@ middle = middle.replace("/* COMMON PATH */", common)
 with tempfile.TemporaryDirectory(prefix="ppe-natflow-test-") as tmp:
     cfile = Path(tmp) / "test.c"
     exe = Path(tmp) / "test"
-    cfile.write_text("\n".join((pre, api, data, middle, backend, free, client, tests)))
+    cfile.write_text("\n".join((pre, api, data, middle, backend, blocks, free, client, tests)))
     subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
         "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
         "-g", "-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
