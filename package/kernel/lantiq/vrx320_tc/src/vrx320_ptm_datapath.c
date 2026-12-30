@@ -588,6 +588,8 @@ static int vrx320_poll_bondsw(struct napi_struct *napi, int budget)
 				vrx320_napi_recv(data, rx_desc->data_len);
 
 				/* rx_desc->dataptr = dma_map_single(NULL, dataptr, 1600, DMA_FROM_DEVICE); */
+				/* Invalidate cached lines before the EP refills this buffer */
+				dma_sync_single_for_device(NULL, rx_desc->dataptr, 1600, DMA_FROM_DEVICE);
 				rx_desc->data_len = 1600;
 				rx_desc->own = 1;
 				work_done++;
@@ -604,6 +606,7 @@ static int vrx320_poll_bondsw(struct napi_struct *napi, int budget)
 
 					/* Change ownership of descriptor and proceed */
 					/* rx_desc->dataptr = dma_map_single(NULL, dma_to_virt(NULL, rx_desc->dataptr), 1600, DMA_FROM_DEVICE); */
+					dma_sync_single_for_device(NULL, rx_desc->dataptr, 1600, DMA_FROM_DEVICE);
 					rx_desc->data_len = 1600;
 					rx_desc->own = 1;
 					wmb();
@@ -628,6 +631,7 @@ static int vrx320_poll_bondsw(struct napi_struct *napi, int budget)
 					/* Call gather data */
 					gather_data(gather_desc, rx_desc, 1);
 					/* rx_desc->dataptr = dma_map_single(NULL, dma_to_virt(NULL, rx_desc.dataptr), 1600, DMA_FROM_DEVICE); */
+					dma_sync_single_for_device(NULL, rx_desc->dataptr, 1600, DMA_FROM_DEVICE);
 					rx_desc->data_len = 1600;
 					rx_desc->own = 1;
 				}
@@ -723,6 +727,8 @@ static int vrx320_poll(struct napi_struct *napi, int budget)
 			vrx320_napi_recv(data, desc->data_len);
 
 			/* desc->dataptr = dma_map_single(NULL, dma_to_virt(NULL, desc->dataptr), 1600, DMA_FROM_DEVICE); */
+			/* Invalidate cached lines before the EP refills this buffer */
+			dma_sync_single_for_device(NULL, desc->dataptr, 1600, DMA_FROM_DEVICE);
 			desc->data_len = 1600;
 			desc->own = 1;
 			wmb();
@@ -1177,7 +1183,7 @@ static int ptm_set_mac_address(struct net_device *dev, void *p)
 		}
 #endif
 
-	memcpy(dev->dev_addr, addr->sa_data, dev->addr_len);
+	eth_hw_addr_set(dev, addr->sa_data);
 
 	return 0;
 }
